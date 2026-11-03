@@ -204,7 +204,7 @@ Do these on your computer.
 
 ## Git workflow
 
-Do these on the Mac.
+Do these on the terminal.
 
 - Do not commit into `main` directly, use a branch:
   ```bash
@@ -229,7 +229,7 @@ pip install -r /MRTP/MRTP/CSE180/src/project/detector/requirements.txt
 
 | Symptom | Likely Cause and Solution |
 |---|---|
-| `mkdir: /MRTP: Read-only file system` | You are on the Mac. `/MRTP` exists only in the container. |
+| `mkdir: /MRTP: Read-only file system` |  `/MRTP` exists only in the container. |
 | `docker: command not found` | You are in the container. Execute the docker command on the Mac. |
 | `colcon: command not found` or `ros2` not found | Either you are not in the container or you have not sourced the workspace. |
 | `Package 'gazeboenvs' not found` | You have not sourced the workspace, or you have sourced the wrong folder. Sourcing should be done from `/MRTP/MRTP`. |
