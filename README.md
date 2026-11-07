@@ -8,8 +8,8 @@ The robot (TurtleBot4 in Gazebo) is exploring the warehouse using the Nav2 stack
 ## Team
 | Person | GitHub | Owns |
 |---|---|---|
-| A | name | `detector/`, detection range measurement |
-| B | name | `search/`, waypoints, merging markers |
+| A | Adrian Bugarin | `detector/`, detection range measurement |
+| B | Angel Cisneros | `search/`, waypoints, merging markers |
 
 Shared: choosing waypoints in RViz, and testing with extra people
 
