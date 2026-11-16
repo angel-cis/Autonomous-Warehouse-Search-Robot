@@ -28,6 +28,8 @@ ament_target_dependencies(warehouse_navigation
   rclcpp_action
   geometry_msgs
   navigation
+  tf2
+  tf2_ros
 )
 
 install(TARGETS warehouse_navigation
