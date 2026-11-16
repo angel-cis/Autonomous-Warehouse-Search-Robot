@@ -15,6 +15,24 @@ find_package(visualization_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
+find_package(navigation REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(rclcpp_action REQUIRED)
+
+add_executable(warehouse_navigation
+  src/warehouse_nav.cpp
+)
+
+ament_target_dependencies(warehouse_navigation
+  rclcpp
+  rclcpp_action
+  geometry_msgs
+  navigation
+)
+
+install(TARGETS warehouse_navigation
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
