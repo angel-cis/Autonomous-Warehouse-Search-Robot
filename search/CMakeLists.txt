@@ -5,6 +5,10 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
+# Set C++17 standard
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
@@ -34,18 +38,45 @@ ament_target_dependencies(warehouse_navigation
 
 install(TARGETS warehouse_navigation
   DESTINATION lib/${PROJECT_NAME}
+find_package(rclcpp_action REQUIRED)
+find_package(navigation REQUIRED)
+find_package(geometry_msgs REQUIRED)
+add_executable(search_node src/search_node.cpp)
+ament_target_dependencies(search_node
+  rclcpp
+  rclcpp_action
+  navigation
+  nav2_msgs
+  sensor_msgs
+  vision_msgs
+  visualization_msgs
+  geometry_msgs
+  tf2
+  tf2_ros
+  tf2_geometry_msgs
+)
+
+# Link against the navigator target if it exists, otherwise print an error message
+if(TARGET navigator) 
+  target_link_libraries(search_node navigator)
+elseif(TARGET navigation::navigator) 
+  target_link_libraries(search_node navigation::navigator)
+else()
+  message(FATAL_ERROR "MRTP navigation package found, but its exported navigator target is missing. Build MRTP/src/navigation and source the overlay before building this package.")
+endif()
+
+# Install
+install(TARGETS search_node
+  DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY launch
+  DESTINATION share/${PROJECT_NAME}/
 )
 
 if(BUILD_TESTING)
-  find_package(ament_lint_auto REQUIRED)
-  # the following line skips the linter which checks for copyrights
-  # comment the line when a copyright and license is added to all source files
-  set(ament_cmake_copyright_FOUND TRUE)
-  # the following line skips cpplint (only works in a git repo)
-  # comment the line when this package is in a git repo and when
-  # a copyright and license is added to all source files
-  set(ament_cmake_cpplint_FOUND TRUE)
-  ament_lint_auto_find_test_dependencies()
+  enable_testing()
+  add_executable(search_core_test test/test_core.cpp)
+  target_include_directories(search_core_test PRIVATE include)
+  add_test(NAME search_core_geometry_and_association COMMAND search_core_test)
 endif()
 
 ament_package()
