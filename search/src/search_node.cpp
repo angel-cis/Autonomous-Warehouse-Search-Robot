@@ -9,7 +9,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/pose.hpp>
-#include <tf2_ros_buffer.h>
+#include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/exceptions.h>
@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <iomanip>
 #include <string>
 #include <thread>
 #include <utility>
@@ -167,7 +168,10 @@ public:
             });
             detection_sub_ = create_subscription<vision_msgs::msg::Detection2DArray>(detections_topic,rclcpp::QoS(10).reliable(), [this](vision_msgs::msg::Detection2DArray::ConstSharedPtr msg) {
                 if (!hasStamp(msg->header.stamp)) return;
-                frames_seen_.fetch_add(1);
+                ++received_frames_;
+                if (msg->detections.empty()) return;
+                pending_.push_back({std::move(msg), std::chrono::steady_clock::now()});
+                while (pending_.size() > 30) pending_.pop_front();
             });
         }
-}
+    }

@@ -1,4 +1,4 @@
-<launch>
+<<launch>
     <arg name="config" default="$(find-pkg-share search)/config/warehouse.yaml" />
     <node pkg="detector" exec="person_detector"
         name="person_detector"
@@ -6,8 +6,8 @@
         <param from="$(var config)"/>
     </node>
     <node pkg="search" exec="search_node"
-        name="search_node"
+        name="warehouse_search"
         output="screen">
         <param from="$(var config)"/>
     </node>
-</launch>
+</launch>>
