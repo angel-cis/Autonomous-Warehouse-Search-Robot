@@ -37,7 +37,23 @@ ament_target_dependencies(warehouse_navigation
 )
 
 install(TARGETS warehouse_navigation
-  DESTINATION lib/${PROJECT_NAME}
+  DESTINATION lib/${PROJECT_NAME})
+
+add_executable(person_localizer src/person_localizer.cpp)
+ament_target_dependencies(person_localizer
+  rclcpp
+  sensor_msgs
+  vision_msgs
+  visualization_msgs
+  geometry_msgs
+  tf2
+  tf2_ros
+  tf2_geometry_msgs
+)
+
+install(TARGETS person_localizer
+  DESTINATION lib/${PROJECT_NAME})
+
 find_package(rclcpp_action REQUIRED)
 find_package(navigation REQUIRED)
 find_package(geometry_msgs REQUIRED)

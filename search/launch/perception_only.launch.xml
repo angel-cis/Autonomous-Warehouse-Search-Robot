@@ -1,11 +1,11 @@
 <launch>
-    <arg name = "config" default="$(find-pkg-share search)/config/perception_only.yaml" />
+    <arg name="config" default="$(find-pkg-share search)/config/warehouse.yaml" />
     <node pkg="detector" exec="person_detector"
         name="person_detector"
         output="screen">
         <param from="$(var config)"/>
     </node>
-    <node pkg="search" exec="search_node"
+    <node pkg="search" exec="person_localizer"
         name="perception_only"
         output="screen">
         <param from="$(var config)"/>
