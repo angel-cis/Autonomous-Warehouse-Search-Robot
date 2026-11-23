@@ -286,6 +286,39 @@ private:
         }
         markers_pub_->publish(array);
     }
-    
-}
+
+    /**
+     * Detection, depth, and track thresholds control what qualifies as a
+     * person observation and how many observations confirm one person.
+     */
+    double min_confidence_=0.6,max_delta=0.08,depth_min=0.35,depth_max_=8.0;
+    double torso_valid_fraction_0.25,torso_consensus_=0.6,torso_max_mad_=0.35;
+    double merge_radius_0.6,frame_sep_0.2;
+    int min_hits_=2,next_id_=1;
+
+    /**
+     * Counters summarize the run for diagnostics and the final report.
+     * received_frames is the total detection batch count; rejected counters
+     * identify observations lost to depth or transform synchronization.
+     */
+    unit64_t received_frames_=0,accepted_=0,depth_rejected_=0,tf_rejected_=0;
+    str::string report_path_;
+
+    /**
+     * Depth and detection queues retain recent sensor messages until their
+     * timestamps can be synchronized. Calibration and confirmed person tracks
+     * are shared by the timer callbacks that process and publish results.
+     */
+    std::deque<sensor_msgs::msg::Image::ConstSharedPtr> depth_frames_;
+    std::deque<Pending> pending_;
+    sensor_msgs::msg::CameraInfo::ConstSharedPtr calibration_;
+    std::vector<search_core::Person> people_;
+    std::shared<tf2_ros::Buffer> buffer_;
+    std::shared<tf2_ros::TransformListener> listener_;
+    rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr depth_sub_;
+    rclcpp::Subscriptions<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
+    rclcpp::Subscriptions<sensor_msgs::msg::Detection2DArray>::SharedPtr markers_sub_;
+    rclcpp::Subscriptions<sensor_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
+    rclcpp::TimerBase::SharedPtr fusion_timer_, marker_timer_;
+};
 
