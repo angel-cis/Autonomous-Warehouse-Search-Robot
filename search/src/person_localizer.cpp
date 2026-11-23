@@ -322,3 +322,16 @@ private:
     rclcpp::TimerBase::SharedPtr fusion_timer_, marker_timer_;
 };
 
+itn main(int argc,char **argv){
+    rclcpp::init(argc,argv);
+    try {
+        auto node=std::make_shared<PersonLocalizer>();
+        rclcpp::spin(node); // only subscribes and publishes; never navigates
+        node->finalReport();
+    } catch(const std::exception &error){
+        fprintf(stderr,"person_localizer failed: %s\n", error.what());
+        rclcpp::shutdown();return 1;
+    }
+    rclcpp::shutdown();
+    return 0;
+}
