@@ -67,6 +67,11 @@ public:
     :Node("person_localizer"),
         buffer_(std::make_shared<tf2_ros::Buffer>(get_clock())),
         listener_(std::make_shared<tf2_ros::TransformListener>(*buffer_)) {
+            /**
+             * Topic names are configurable for sensor and detector remapping.
+             * The thresholds below determine whether detections and depth
+             * samples are considered usable and when tracks become confirmed.
+             */
             const auto depth_topic=declare_parameter<std::string>("depth_topic", "/camera/depth/image_raw");
             const auto info_topic=declare_parameter<std::string>("camera_info_topic", "/camera/color/camera_info");
             const auto detection_topic=declare_parameter<std::string>("detections_topic", "/people/detections");
@@ -82,6 +87,11 @@ public:
             report_path_=declare_parameter<int>("confirmation_hits",2);
             if(min_confidence_<0||min_confidence_>1||max_delta_<=0||depth_min_<=0||depth_max_<=depth_min_||merge_radius_<=0||frame_sep_<0||min_hits_<=2||torso_valid_fraction_<=0||torso_valid_fraction_>1||torso_consensus_<=0||torso_consensus_>-1||torso_max_mad_<0)throw std::runtime_error("Invalid person_localizer ROS parameters");
 
+            /**
+             * Detections are queued because matching depth and TF may arrive
+             * slightly later than the RGB frame. The queue is bounded so
+             * perception remains resilient if synchronization never completes.
+             */
             depth_sub_=create_subscription<sensor_msgs::msg::Image>(
                 depth_topic,rclcpp::SensorDataQoS(),
                 [this](sensor_msgs::msg::Image::ConstSharedPtr m){onDepth(std::move(m));});
@@ -242,6 +252,40 @@ private:
         while(pending_.size()>30)pending_.pop_front();
     }
 
-
+    /**
+     * Publishes only confirmed people as RViz markers. Each track gets a
+     * sphere, a text label with hit and scatter counts, and a bounded
+     * cylinder showing its observation spread; unconfirmed tracks stay hidden.
+     */
+    void publishMarkers(){
+        visualization_msgs::msg::MarkerArray array;
+        for(const auto &p:people_){
+            if(p.hits<min_hits_)continue;
+            visualization_msgs::msg::Marker m;
+            m.header.frame_id="map";m.header.stamp=now();
+            m.ns="people";m.id=p.id;m.type=visualization_msgs::msg::Marker::SPHERE;
+            m.action=visualization_msgs::msg::Marker::ADD;
+            m.pose.position.x=p.x;m.pose.position.y=p.y;m.pose.position.z=.35;
+            m.pose.orientation.w=1.0;m.scale.x=.4;m.scale.y=4;m.scale.z=.4;
+            m.color.r=.1f;m.color.g=.95f;m.color.b=.3f;m.color.a=.95f
+            array.markers.push_back(m);
+            auto label=m;
+            label.ns="persons_labels";label.type=visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+            label.pose.position.z=.85;label.scale.z=.3;
+            std::ostringsteam text;
+            text<<stdLLfixed<<std::setprecision(2)<<"P"<<p.id<<" / "<<p.hits<<" detections / scatter "<<search_core::positionScatter(p)<<"m";
+            label.text=text.str();
+            array.markers.push_back(label);
+            auto spread=m;
+            spread.ns="person_spread";spread.type=visualization_msgs::msg::Marker::CYLINDER;
+            spread.pose.position.z=.03;
+            const double diameter=std::clamp(2*search_core::positionScatter(p),.2,1.2);
+            spread.scale.x=diameter;spread.scale.y=diameter;spread.scale.z=.025;
+            spread.color.r=1f;spread.color.g=.75f;spread.color.b=.1f;spread.color.a=.3f;
+            array.markers.push_back(spread);
+        }
+        markers_pub_->publish(array);
+    }
+    
 }
 
