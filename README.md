@@ -1,9 +1,10 @@
 # CSE-180-Final-Project
 
-The robot (TurtleBot4 in Gazebo) is exploring the warehouse using the Nav2 stack, identifying people using a pretrained neural network, converting each identification to a position in the map, and sending out a report for each person identified.
+The intended system explores a warehouse with a TurtleBot4 in Gazebo, localizes detected people in the map using RGB-D data, and reports confirmed tracks. The current detector source remains a camera-subscription scaffold, as noted below.
 
-- **Detector (Python):** subscription to the color image, running of a pretrained detector, publishing of vision_msgs/msg/Detection2DArray.
-- **Search (C++):** navigation through predefined waypoints with MRTP Navigator, conversion of each detection and its depth to 3D points, transformation to map using TF2, elimination of duplications, publishing of RViz markers, printing of results.
+- **Detector (Python):** camera subscription scaffold; the current node does not yet publish `Detection2DArray` messages.
+- **Person localizer (C++):** synchronizes detections with registered depth, transforms person observations into the map frame, merges repeated observations, publishes RViz markers, and writes a CSV report.
+- **Warehouse search (C++):** navigates configured waypoints with MRTP Navigator, waits for the occupancy grid when required, and can print bounded map-based waypoint suggestions for review.
 
 ## Team
 | Person | GitHub | Owns |
@@ -117,14 +118,11 @@ Each terminal gets one node each that is launched as follows:
 # 1. simulation (wait for "Managed nodes are active")
 ros2 launch gazeboenvs tb4_warehouse.launch.py use_rviz:=True
 
-# 2. detector
-ros2 run detector <detector_executable> --ros-args -p use_sim_time:=true
-
-# 3. search
-ros2 run search <search_executable> --ros-args -p use_sim_time:=true
+# 2. complete warehouse search (detector, localizer, and navigation)
+ros2 launch search warehouse_search.launch.xml
 ```
 
-Replace `<detector_executable>` and `<search_executable>` with the actual names of the executables listed in `setup.py` and `CMakeLists.txt`.
+The warehouse launch starts the detector, `person_localizer`, and `search_node`. Set `suggest_waypoints_only: true` to print occupancy-grid suggestions instead of navigating. Suggested poses use a zero heading and must be checked in RViz before use.
 
 ---
 

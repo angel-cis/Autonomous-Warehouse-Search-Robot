@@ -22,6 +22,7 @@
 #include <iomanip>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -74,22 +75,32 @@ public:
     frame_sep_=declare_parameter<double>("min_frame_separation_seconds",0.20);
     min_hits_=declare_parameter<int>("confirmation_hits",2);
     report_path_=declare_parameter<std::string>("report_csv_path","warehouse_people.csv");
-    if(min_confidence_<=0||min_confidence_>1||max_delta_<=0||
-       depth_min_<=0||depth_max_<=depth_min_||merge_radius_<=0||
-       frame_sep_<0||min_hits_<2||torso_valid_fraction_<=0||
-       torso_valid_fraction_>1||torso_consensus_<=0||torso_consensus_>1||
-       torso_max_mad_<0)throw std::runtime_error("Invalid person_localizer ROS parameters");
+    if(!std::isfinite(min_confidence_)||min_confidence_<=0||min_confidence_>1||
+       !std::isfinite(max_delta_)||max_delta_<=0||
+       !std::isfinite(depth_min_)||!std::isfinite(depth_max_)||
+       depth_min_<=0||depth_max_<=depth_min_||
+       !std::isfinite(merge_radius_)||merge_radius_<=0||
+       !std::isfinite(frame_sep_)||frame_sep_<0||min_hits_<1||
+       !std::isfinite(torso_valid_fraction_)||torso_valid_fraction_<=0||
+       torso_valid_fraction_>1||!std::isfinite(torso_consensus_)||
+       torso_consensus_<=0||torso_consensus_>1||
+       !std::isfinite(torso_max_mad_)||torso_max_mad_<0)
+      throw std::runtime_error("Invalid person_localizer ROS parameters");
 
     depth_sub_=create_subscription<sensor_msgs::msg::Image>(
       depth_topic,rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::Image::ConstSharedPtr m){onDepth(std::move(m));});
     info_sub_=create_subscription<sensor_msgs::msg::CameraInfo>(
       info_topic,rclcpp::SensorDataQoS(),
-      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr m){calibration_=std::move(m);});
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr m){
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        calibration_=std::move(m);
+      });
     detections_sub_=create_subscription<vision_msgs::msg::Detection2DArray>(
-      detection_topic,rclcpp::QoS(10).reliable(),
+      detection_topic,rclcpp::SensorDataQoS(),
       [this](vision_msgs::msg::Detection2DArray::ConstSharedPtr m){
         if(!stamped(m->header.stamp))return;
+        std::lock_guard<std::mutex> lock(state_mutex_);
         ++received_frames_;
         if(m->detections.empty())return;
         pending_.push_back({std::move(m),std::chrono::steady_clock::now()});
@@ -108,8 +119,10 @@ public:
    * for confirmed people, accepted detections, and rejected observations.
    */
   void finalReport() const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
     std::ofstream csv(report_path_);
     if(csv)csv<<"person_id,map_x_m,map_y_m,detections,observation_scatter_m\n";
+    else RCLCPP_ERROR(get_logger(),"Could not open person report CSV: %s",report_path_.c_str());
     int count=0;
     for(const auto &person:people_) {
       if(person.hits<min_hits_)continue;
@@ -187,7 +200,7 @@ private:
     if(valid.size()<15||static_cast<double>(valid.size())/std::max(1,attempted)<torso_valid_fraction_)
       return std::nullopt;
     const auto quality=search_core::summarizeDepth(
-      std::move(valid),15,.22,.10,torso_consensus_,torso_max_mad_);
+      std::move(valid),15,torso_consensus_,torso_max_mad_);
     return quality ? std::optional<double>(quality->median_m) : std::nullopt;
   }
 
@@ -202,6 +215,7 @@ private:
         "Depth encoding %s unsupported: use registered 32FC1 or 16UC1",message->encoding.c_str());
       return;
     }
+    std::lock_guard<std::mutex> lock(state_mutex_);
     if(!depth_frames_.empty()&&
        stampSec(message->header.stamp)<stampSec(depth_frames_.back()->header.stamp)-1.0){
       depth_frames_.clear();pending_.clear(); // Gazebo simulation restarted
@@ -220,6 +234,7 @@ private:
    * within the retry window are preserved for the next timer cycle.
    */
   void processPending() {
+    std::lock_guard<std::mutex> lock(state_mutex_);
     std::deque<Pending> work;work.swap(pending_);
     std::deque<Pending> retry;
     const auto wall_now=std::chrono::steady_clock::now();
@@ -304,6 +319,7 @@ private:
    * remain internal and are not published.
    */
   void publishMarkers(){
+    std::lock_guard<std::mutex> lock(state_mutex_);
     visualization_msgs::msg::MarkerArray array;
     for(const auto &p:people_){
       if(p.hits<min_hits_)continue;
@@ -349,6 +365,7 @@ private:
    */
   uint64_t received_frames_=0,accepted_=0,depth_rejected_=0,tf_rejected_=0;
   std::string report_path_;
+  mutable std::mutex state_mutex_;
   std::deque<sensor_msgs::msg::Image::ConstSharedPtr> depth_frames_;
   std::deque<Pending> pending_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr calibration_;

@@ -1,278 +1,418 @@
 #include <search/core.hpp>
 #include <navigation/navigation.hpp>
+#include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include <nav_msgs/msg/occupancy_grid.hpp>
-#include <sensor_msgs/msg/image.hpp>
-#include <sensor_msgs/msg/camera_info.hpp>
-#include <vision_msgs/msg/detection2_d_array.hpp>
-#include <visualization_msgs/msg/marker_array.hpp>
-#include <geometry_msgs/msg/point_stamped.hpp>
 #include <geometry_msgs/msg/pose.hpp>
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_listener.h>
-#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#include <tf2/exceptions.h>
 #include <tf2/utils.h>
-#include <tf2/LinearMath/Quaternion.h>
+
 #include <algorithm>
-#include <atomic>
-#include <array>
 #include <chrono>
 #include <cmath>
-#include <cstdint>
-#include <cstring>
-#include <deque>
+#include <cstddef>
 #include <cstdio>
-#include <stdexcept>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <optional>
-#include <iomanip>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
-using namespace std::chrono_literals;
-using search::core::Waypoint;
 
 namespace {
-    /**
-     * Default warehouse survey route. Entries are map-frame coordinates in
-     * [x, y, yaw_radians] form and can be replaced by the waypoints parameter.
-     */
-    const std::vector<Waypoint> WAREHOUSE_WAYPOINTS = {
-        // {map_x, map_y, start_yaw_radians},  // Measure in RViz
-    };
 
-    constexpr double PI = search_core::PI;
+using search_core::Waypoint;
 
-    /**
-     * Converts a ROS timestamp to a floating-point number of seconds. This
-     * keeps comparisons and tolerances in one representation.
-     */
-    double seconds(const builtin_interfaces::msg::Time &time) {
-        return static_cast<double>(time.sec) + 1e-9 * static_cast<double>(time.nanosec);
+const std::vector<Waypoint> WAREHOUSE_WAYPOINTS = {
+    // {map_x, map_y, start_yaw_radians},  // Measure in RViz
+};
+
+geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &waypoint) {
+    auto pose = std::make_shared<geometry_msgs::msg::Pose>();
+    pose->position.x = waypoint.map_x;
+    pose->position.y = waypoint.map_y;
+    pose->orientation.z = std::sin(waypoint.start_yaw_radians * 0.5);
+    pose->orientation.w = std::cos(waypoint.start_yaw_radians * 0.5);
+    return pose;
+}
+
+bool waitForSuccess(Navigator &navigator, double timeout_seconds) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::duration<double>(timeout_seconds);
+    while (rclcpp::ok() && !navigator.IsTaskComplete()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-
-    /**
-     * Reports whether a message carries a nonzero timestamp. Unsynchronized
-     * or placeholder frames are ignored rather than treated as recent sensor data.
-     */
-    bool hasStamp(const builtin_interfaces::msg::Time &stamp) { return t.sec!=0 || t.nanosec!=0; }
-
-    /**
-     * Converts a navigation waypoint into a map-frame ROS pose. The waypoint
-     * yaw is applied around the map z-axis using a quaternion.
-     */
-    geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &w) {
-        auto out = std::make_shared<geometry_msgs::msg::Pose>();
-        out->position.x = w.map_x;
-        out->position.y = w.map_y;
-        tf2::Quaternion q;
-        q.setRPY(0.0, 0.0, w.start_yaw_radians);
-        out->orientation = tf2::toMsg(q);
-        return out;
-    }
+    return rclcpp::ok() && navigator.GetResult() == rclcpp_action::ResultCode::SUCCEEDED;
 }
 
-const double PI = search_core::PI;
-double seconds(const builtin_interfaces::msg::Time &time) {
-    return static_cast<double>(time.sec) + 1e-9 * static_cast<double>(time.nanosec);
-}
-bool hasStamp(const builtin_interfaces::msg::Time &stamp) { return stamp.sec!=0 || stamp.nanosec!=0; }
-geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &w) {
-    auto out = std::make_shared<geometry_msgs::msg::Pose>();
-    out->position.x = w.map_x;
-    out->position.y = w.map_y;
-    tf2::Quaternion q;
-    q.setRPY(0.0, 0.0, w.start_yaw_radians);
-    out->orientation = tf2::toMsg(q);
-    return out;
-}
+}  // namespace
 
 /**
- * Coordinates warehouse exploration, sensor synchronization, person
- * localization, TF lookup, duplicate merging, and report generation.
+ * Owns warehouse map configuration and suggestions. Perception runs in the
+ * separate PersonLocalizer node, avoiding duplicate detection subscriptions.
  */
-class WarehouseSearch : public rclcpp::Node {
+class WarehouseSearch final : public rclcpp::Node {
 public:
-    /**
-     * Declares runtime configuration, initializes TF, and connects sensor
-     * subscriptions. ROS parameters allow the search behavior and thresholds
-     * to be tuned without rebuilding the node.
-     */
-    WarehouseSearch() : Node("warehouse_search"),
-        // Initialize subscribers, publishers, and action clients here
-        tf_buffer_(std::make_shared<tf2_ros::Buffer>(get_clock())),
-        tf_listener_(std::make_shared<tf2_ros::TransformListener>(*tf_buffer_)) {
-            /**
-             * Topic names are configurable so sensor and detector remapping
-             * remain independent of the node implementation.
-             */
-            const auto depth_topic=declare_parameter<std::string>("depth_topic", "/camera/depth/image_raw");
-            const auto info_topic=declare_parameter<std::string>("camera_info_topic", "/camera/depth/camera_info");
-            const auto detection_topic=declare_parameter<std::string>("detection_topic", "/people/detections");
-            const auto map_topic=declare_parameter<std::string>("map_topic", "/map");
+    WarehouseSearch() : Node("warehouse_search") {
+        const auto map_topic = declare_parameter<std::string>("map_topic", "/map");
+        reliable_range_ = declare_parameter<double>("reliable_range_m", 3.0);
+        require_map_ = declare_parameter<bool>("require_map", true);
+        suggest_only_ = declare_parameter<bool>("suggest_waypoints_only", false);
+        suggest_max_ = declare_parameter<int>("suggest_max_waypoints", 24);
+        navigation_timeout_ = declare_parameter<double>("navigation_timeout_seconds", 180.0);
+        spin_timeout_ = declare_parameter<double>("spin_timeout_seconds", 45.0);
+        scan_pause_ = declare_parameter<double>("scan_pause_seconds", 2.0);
 
-            /**
-             * Detection and scan thresholds control confidence requirements,
-             * depth bounds, duplicate merging, frame separation, and scan timing.
-             */
-            min_confidence_ = declare_parameter<double>("min_confidence", 0.6);
-            sync_tolerance_ = declare_parameter<double>("max_image_delta_seconds", 0.08);
-            min_depth_ = declare_parameter<double>("min_depth_meters", 0.35);
-            max_depth_ = declare_parameter<double>("max_depth_meters", 8.0);
-            merge_radius_ = declare_parameter<double>("merge_radius_meters", 0.6);
-            min_hits_ = declare_parameter<int>("min_hits", 2);
-            frame_separator_ = declare_parameter<double>("min_frame_separator_seconds", 0.2);
-            reliable_range_ = declare_parameter<double>("reliable_range_meters", 3.0);
-            fov_deg_ = declare_parameter<double>("camera_fov_degrees", 70.0);
-            scan_views_ = declare_parameter<int>("scan_views", 8);
-            scan_pause_ = declare_parameter<double>("scan_pause_seconds", 2.0);
-            nav_timeout_ = declare_parameter<double>("nav_timeout_seconds", 180.0);
-            spin_timeout_ = declare_parameter<double>("spin_timeout_seconds", 45.0);
-            retry_offset_ = declare_parameter<double>("retry_offset_meters", 0.55);
-            clear_radius_ = declare_parameter<double>("clear_radius_meters", 0.32);
-            require_map_ = declare_parameter<bool>("require_map", true);
-            suggest_only_ = declare_parameter<bool>("suggest_waypoints_only", false);
-            suggest_max_ = declare_parameter<int>("suggest_waypoints_max", 24);
+        const auto initial = declare_parameter<std::vector<double>>(
+            "warehouse_initial_pose", std::vector<double>{2.12, -21.3, 1.57});
+        if (initial.size() != 3 ||
+            !std::all_of(initial.begin(), initial.end(), [](double value) { return std::isfinite(value); })) {
+            throw std::runtime_error(
+                "warehouse_initial_pose must contain exactly 3 finite values: x, y, yaw_radians");
+        }
+        initial_pose_ = {initial[0], initial[1], initial[2]};
 
-            /**
-             * Validates the warehouse origin before navigation begins. The
-             * origin stores the starting position and yaw as [x, y, yaw].
-             */
-            const auto initial_value = declare_parameter<std::vector<double>>("warehouse_initial_waypoints",
-                std::vector<double>{2.12, -21.3, 1.57});
-            if(initial_value.size()!=3 || !std::all_of(initial_value.begin(), initial_value.end(), [](double v){ return std::isfinite(v); })) {
-                throw std::runtime_error("warehouse_initial_position must contain exactly 3 finite values: x, y, yaw_radians");
+        const auto flat_waypoints =
+            declare_parameter<std::vector<double>>("waypoints", std::vector<double>{});
+        if (flat_waypoints.size() % 3 != 0) {
+            throw std::runtime_error(
+                "waypoints parameter must contain triples of x, y, yaw_radians values");
+        }
+        waypoints_ = WAREHOUSE_WAYPOINTS;
+        if (!flat_waypoints.empty()) {
+            waypoints_.clear();
+            for (std::size_t i = 0; i < flat_waypoints.size(); i += 3) {
+                if (!std::isfinite(flat_waypoints[i]) ||
+                    !std::isfinite(flat_waypoints[i + 1]) ||
+                    !std::isfinite(flat_waypoints[i + 2])) {
+                    throw std::runtime_error("waypoints values must all be finite");
+                }
+                waypoints_.push_back(
+                    Waypoint{flat_waypoints[i], flat_waypoints[i + 1], flat_waypoints[i + 2]});
             }
-            default_inital_ = {initial_value[0], initial_value[1], initial_value[2]};
+        }
 
-            /**
-             * Loads the optional report path and waypoint override. A waypoint
-             * override must contain complete triples of map x, map y, and yaw.
-             */
-            const auto waypoints_path = declare_parameter<std::string>("report_csv_path", "warehouse_people_report.csv");
-            report_path_ = report_path;
-            auto flat = declare_parameter<std::vector<double>>("waypoints", std::vector<double>{});
-            waypoints_ = WAREHOUSE_WAYPOINTS;
-            if(flat.size()%3!=0) {
-                throw std::runtime_error("waypoints parameter must contain a multiple of 3 values [x, y, yaw_radians]");
-                waypoints_.clear();
-                for (size_t i=0; i<flat.size(); i+=3) {
-                    waypoints_.emplace_back(flat[i], flat[i+1], flat[i+2]);
+        if (!std::isfinite(reliable_range_) || reliable_range_ <= 0.0 ||
+            suggest_max_ <= 0 || !std::isfinite(navigation_timeout_) ||
+            navigation_timeout_ <= 0.0 || !std::isfinite(spin_timeout_) ||
+            spin_timeout_ <= 0.0 || !std::isfinite(scan_pause_) || scan_pause_ < 0.0) {
+            throw std::runtime_error("Invalid warehouse search parameter values");
+        }
+
+        map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+            map_topic, rclcpp::QoS(1).reliable().transient_local(),
+            [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr message) {
+                std::lock_guard<std::mutex> lock(map_mutex_);
+                map_ = std::move(message);
+            });
+        RCLCPP_INFO(get_logger(), "Warehouse search node subscribed to %s.", map_topic.c_str());
+    }
+
+    geometry_msgs::msg::Pose::SharedPtr defaultInitialPose() const {
+        return poseAt(initial_pose_);
+    }
+
+    bool mapAvailable() const {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        return static_cast<bool>(map_);
+    }
+
+    bool needsMap() const {
+        return require_map_ || suggest_only_;
+    }
+
+    bool suggestWaypointsOnly() const {
+        return suggest_only_;
+    }
+
+    double navigationTimeout() const {
+        return navigation_timeout_;
+    }
+
+    double spinTimeout() const {
+        return spin_timeout_;
+    }
+
+    double scanPause() const {
+        return scan_pause_;
+    }
+
+    const std::vector<Waypoint> &waypoints() const {
+        return waypoints_;
+    }
+
+    std::optional<search_core::Grid> grid() const {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        if (!map_) return std::nullopt;
+        search_core::Grid snapshot;
+        snapshot.width = static_cast<int>(map_->info.width);
+        snapshot.height = static_cast<int>(map_->info.height);
+        snapshot.resolution = map_->info.resolution;
+        snapshot.origin_x = map_->info.origin.position.x;
+        snapshot.origin_y = map_->info.origin.position.y;
+        snapshot.origin_yaw = tf2::getYaw(map_->info.origin.orientation);
+        snapshot.data = map_->data;
+        return snapshot;
+    }
+
+    /**
+     * Selects free-cell viewpoints greedily by reliable-range coverage. The
+     * resulting zero-yaw poses are suggestions and must be reviewed in RViz.
+     */
+    void suggestWaypoints() const {
+        const auto grid_opt = grid();
+        if (!grid_opt) {
+            RCLCPP_WARN(get_logger(), "Cannot suggest waypoints: occupancy grid not available.");
+            return;
+        }
+        const auto &occupancy = *grid_opt;
+        if (occupancy.width <= 0 || occupancy.height <= 0 ||
+            !std::isfinite(occupancy.resolution) || occupancy.resolution <= 0.0 ||
+            !std::isfinite(occupancy.origin_x) || !std::isfinite(occupancy.origin_y) ||
+            !std::isfinite(occupancy.origin_yaw)) {
+            RCLCPP_WARN(get_logger(), "Cannot suggest waypoints: occupancy grid metadata is invalid.");
+            return;
+        }
+
+        const auto cell_count = static_cast<std::size_t>(occupancy.width) *
+                                static_cast<std::size_t>(occupancy.height);
+        if (occupancy.data.size() < cell_count) {
+            RCLCPP_WARN(get_logger(), "Cannot suggest waypoints: occupancy grid data is incomplete.");
+            return;
+        }
+
+        const auto strideForLimit = [&occupancy](std::size_t limit) {
+            int low = 1;
+            int high = std::max(occupancy.width, occupancy.height);
+            while (low < high) {
+                const int step = low + (high - low) / 2;
+                const auto columns = (static_cast<std::size_t>(occupancy.width) + step - 1) / step;
+                const auto rows = (static_cast<std::size_t>(occupancy.height) + step - 1) / step;
+                if (columns * rows <= limit) {
+                    high = step;
+                } else {
+                    low = step + 1;
                 }
             }
-            if (scan_views_ < 2 || scan_views_ > 36 || sync_tolerance_ < 0.0 || min_depth_ < 0.0 || max_depth_ <= min_depth_ || reliable_range_ <= 0.0 || scan_pause_ < 0.0 || fov_deg_ <= 0.0 || fov_deg_ >= 180.0) {
-                throw std::runtime_error("Invalid parameter values for scan_views, sync_tolerance, min_depth, max_depth, reliable_range, scan_pause, or fov_deg");
+            return low;
+        };
+        const int max_dimension = std::max(occupancy.width, occupancy.height);
+        const auto cellsForMeters = [&occupancy, max_dimension](double meters) {
+            return static_cast<int>(std::min(
+                std::ceil(meters / occupancy.resolution), static_cast<double>(max_dimension)));
+        };
+        const int sample_stride = std::max(cellsForMeters(0.30), strideForLimit(10000));
+        const int candidate_stride = std::max(
+            cellsForMeters(std::max(0.9, reliable_range_ * 0.55)), strideForLimit(1000));
+
+        const int sample_columns = (occupancy.width - 1) / sample_stride + 1;
+        const int sample_rows = (occupancy.height - 1) / sample_stride + 1;
+        std::vector<int> sample_at(static_cast<std::size_t>(sample_columns) * sample_rows, -1);
+        std::vector<std::pair<int, int>> samples;
+        for (int sample_y = 0; sample_y < sample_rows; ++sample_y) {
+            const int y = sample_y * sample_stride;
+            for (int sample_x = 0; sample_x < sample_columns; ++sample_x) {
+                const int x = sample_x * sample_stride;
+                if (!search_core::isCellFree(occupancy, x, y)) continue;
+                sample_at[static_cast<std::size_t>(sample_y) * sample_columns + sample_x] =
+                    static_cast<int>(samples.size());
+                samples.emplace_back(x, y);
             }
-
-            /**
-             * Sensor and detector subscriptions feed the depth image, camera
-             * calibration, and detection stream used for person localization.
-             * Sensor callbacks run as the ROS executor invokes this node.
-             */
-            depth_sub_ = create_subscription<sensor_msgs::msg::Image>(depth_topic,rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::Image::SharedPtr msg) {
-                onDepth(msg);
-            });
-            info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(info_topic,rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::CameraInfo::SharedPtr msg) {
-                std::lock_guard<std::mutex> lk(mutex); camera_info_ = std::move(msg);
-            });
-            detection_sub_ = create_subscription<vision_msgs::msg::Detection2DArray>(detections_topic,rclcpp::QoS(10).reliable(), [this](vision_msgs::msg::Detection2DArray::ConstSharedPtr msg) {
-                if (!hasStamp(msg->header.stamp)) return;
-                ++received_frames_;
-                if (msg->detections.empty()) return;
-                pending_.push_back({std::move(msg), std::chrono::steady_clock::now()});
-                while (pending_.size() > 30) pending_.pop_front();
-            });
-
-            /**
-             * Detection frames are counted and queued separately from depth
-             * and camera calibration callbacks. Empty frames do not enter the
-             * localization pipeline, and the queue keeps only recent samples.
-             */
-            detections_sub_ = create_subscription<vision_msgs::msg::Detection2DArray>(detection_topic,rclcpp::QoS(10).reliable(), [this](vision_msgs::msg::Detection2DArray::ConstSharedPtr msg) {
-                if (!hasStamp(msg->header.stamp)) return;
-                frames_seen_.fetch_add(1);
-                if (msg->detections.empty()) return;
-                pending_.push_back({msg,std::chrono::steady_clock::now()});
-                while (pending_.size() > 30) pending_.pop_front();
-            });
-
-            /**
-             * Map updates and visualization publishers stay separate from
-             * sensor subscriptions. Timers drain pending detections and redraw
-             * confirmed-person markers at a lower, bounded cadence.
-             */
-            map_sub_=create_subscription<nav_msgs::msg::OccupancyGrid>(map_topic,rclcpp::QoS(1).reliable().transient_local(), [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
-                std::lock_guard<std::mutex> lk(mutex); map_ = std::move(msg);
-            });
-            markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("/people/markers", rclcpp::QoS(5).reliable().transient_local());
-            cov_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("/people/covariances", rclcpp::QoS(5).reliable().transient_local());
-            fusion_timer_ = create_wall_timer(100ms, [this]() { processPending(); });
-            marker_timer_ = create_wall_timer(500ms, [this]() { publishMarkers(); });
-            RCLCPP_INFO(get_logger(), "Warehouse search node initialized. Subscribed to %s, %s, %s, and publishing markers to /people/markers.", depth_topic.c_str(), info_topic.c_str(), detection_topic.c_str());
+        }
+        if (samples.empty()) {
+            RCLCPP_WARN(get_logger(), "Cannot suggest waypoints: occupancy grid has no sampled free cells.");
+            return;
         }
 
-        /**
-         * Supplies the configured warehouse start pose to navigation callers.
-         * This is a convenience over converting the waypoint again at each site.
-         */
-        geometry_msgs::msg::Pose defaultInitialPose() const {
-            return *poseAt(default_inital_);
+        struct Candidate {
+            Waypoint waypoint;
+            std::vector<int> seen;
+        };
+        const int range_cells = cellsForMeters(reliable_range_);
+        std::vector<Candidate> candidates;
+        for (std::size_t cell_y = 0; cell_y < static_cast<std::size_t>(occupancy.height);
+             cell_y += static_cast<std::size_t>(candidate_stride)) {
+            const int y = static_cast<int>(cell_y);
+            for (std::size_t cell_x = 0; cell_x < static_cast<std::size_t>(occupancy.width);
+                 cell_x += static_cast<std::size_t>(candidate_stride)) {
+                const int x = static_cast<int>(cell_x);
+                if (!search_core::isCellFree(occupancy, x, y)) continue;
+                double world_x, world_y;
+                if (!search_core::cellToWorld(occupancy, x, y, world_x, world_y)) continue;
+                Candidate candidate{{world_x, world_y, 0.0}, {}};
+                const int min_sample_x = x - std::min(x, range_cells);
+                const int max_sample_x = x + std::min(occupancy.width - 1 - x, range_cells);
+                const int min_sample_y = y - std::min(y, range_cells);
+                const int max_sample_y = y + std::min(occupancy.height - 1 - y, range_cells);
+                const int first_sample_x = min_sample_x / sample_stride +
+                                           (min_sample_x % sample_stride != 0);
+                const int last_sample_x = max_sample_x / sample_stride;
+                const int first_sample_y = min_sample_y / sample_stride +
+                                           (min_sample_y % sample_stride != 0);
+                const int last_sample_y = max_sample_y / sample_stride;
+                for (int sample_y = first_sample_y; sample_y <= last_sample_y; ++sample_y) {
+                    for (int sample_x = first_sample_x; sample_x <= last_sample_x; ++sample_x) {
+                        const int sample_index =
+                            sample_at[static_cast<std::size_t>(sample_y) * sample_columns + sample_x];
+                        if (sample_index < 0) continue;
+                        const auto &sample = samples[static_cast<std::size_t>(sample_index)];
+                        const double dx = static_cast<double>(x - sample.first) * occupancy.resolution;
+                        const double dy = static_cast<double>(y - sample.second) * occupancy.resolution;
+                        if (dx * dx + dy * dy <= reliable_range_ * reliable_range_) {
+                            candidate.seen.push_back(sample_index);
+                        }
+                    }
+                }
+                if (!candidate.seen.empty()) candidates.push_back(std::move(candidate));
+            }
+        }
+        if (candidates.empty()) {
+            RCLCPP_WARN(get_logger(), "No candidate waypoints found in the occupancy grid.");
+            return;
         }
 
-        /**
-         * Reports whether the occupancy grid has arrived. Callers use this to
-         * gate grid-dependent navigation instead of constructing partial plans.
-         */
-        bool mapAvailable() const {
-            std::lock_guard<std::map_mutex> lk(map_mutex);
-            return bool(map_);
+        std::vector<std::uint8_t> covered(samples.size(), 0);
+        std::vector<Waypoint> route;
+        std::size_t covered_count = 0;
+        for (int step = 0; step < suggest_max_ && covered_count < samples.size(); ++step) {
+            int best = -1;
+            std::size_t best_seen = 0;
+            for (std::size_t i = 0; i < candidates.size(); ++i) {
+                std::size_t count = 0;
+                for (const int index : candidates[i].seen) {
+                    if (!covered[static_cast<std::size_t>(index)]) ++count;
+                }
+                if (count > best_seen) {
+                    best_seen = count;
+                    best = static_cast<int>(i);
+                }
+            }
+            if (best < 0) break;
+            auto &candidate = candidates[static_cast<std::size_t>(best)];
+            route.push_back(candidate.waypoint);
+            for (const int index : candidate.seen) {
+                auto &is_covered = covered[static_cast<std::size_t>(index)];
+                if (!is_covered) {
+                    is_covered = 1;
+                    ++covered_count;
+                }
+            }
+            candidates.erase(candidates.begin() + best);
+            if (static_cast<double>(covered_count) / static_cast<double>(samples.size()) >= 0.95) break;
         }
 
-        /**
-         * Indicates whether an active warehouse search requires a live map.
-         * Suggest-only mode can remain useful even when no grid is needed.
-         */
-        bool needsMap() const {
-            return require_map_;
+        double previous_x = initial_pose_.map_x;
+        double previous_y = initial_pose_.map_y;
+        std::vector<Waypoint> ordered;
+        ordered.reserve(route.size());
+        while (!route.empty()) {
+            auto best = route.begin();
+            double best_distance = std::numeric_limits<double>::max();
+            for (auto it = route.begin(); it != route.end(); ++it) {
+                const double distance = search_core::distanceSquared(
+                    previous_x, previous_y, it->map_x, it->map_y);
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    best = it;
+                }
+            }
+            ordered.push_back(*best);
+            previous_x = best->map_x;
+            previous_y = best->map_y;
+            route.erase(best);
         }
 
-        /**
-         * Reports whether navigation planning should stop after suggesting
-         * waypoints instead of executing the full warehouse survey.
-         */
-        bool suggestWaypointsOnly() const {
-            return suggest_only_;
-        }
-
-        /**
-         * Exposes the configured survey route. Existing values are not copied
-         * or mutated here; callers may only inspect the node's waypoint list.
-         */
-        const std::vector<Waypoint>& waypoints() const {
-            return waypoints_;
-        }
-
-        /**
-         * Returns an independent grid snapshot for planning code. A missing map
-         * is represented explicitly rather than as an invalid or empty grid.
-         */
-        std::optional<search_core::Grid> grid() const {
-            std::lock_guard<std::map_mutex> lk(map_mutex);
-            if (!map_) return std::nullopt;
-            search_core::Grid grid;
-            grid.width = static_cast<int>(map_->info.width);
-            grid.height = static_cast<int>(map_->info.height);
-            grid.resolution = map_->info.resolution;
-            grid.origin_x = map_->info.origin.position.x;
-            grid.origin_y = map_->info.origin.position.y;
-            grid.origin_yaw = tf2::getYaw(map_->info.origin.orientation);
-            grid.data = map_->data;
-            return grid;
+        const double percentage = 100.0 * static_cast<double>(covered_count) /
+                                  static_cast<double>(samples.size());
+        RCLCPP_INFO(get_logger(), "Suggested %zu waypoints covering %.1f%% of %zu samples.",
+                    ordered.size(), percentage, samples.size());
+        RCLCPP_INFO(get_logger(), "Review these positions in RViz before using them as Nav2 goals:");
+        for (const auto &waypoint : ordered) {
+            RCLCPP_INFO(get_logger(), "  {%.3f, %.3f, %.3f},",
+                        waypoint.map_x, waypoint.map_y, waypoint.start_yaw_radians);
         }
     }
+
+private:
+    Waypoint initial_pose_;
+    std::vector<Waypoint> waypoints_;
+    double reliable_range_ = 3.0;
+    double navigation_timeout_ = 180.0;
+    double spin_timeout_ = 45.0;
+    double scan_pause_ = 2.0;
+    int suggest_max_ = 24;
+    bool require_map_ = true;
+    bool suggest_only_ = false;
+    mutable std::mutex map_mutex_;
+    nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+};
+
+int main(int argc, char **argv) {
+    rclcpp::init(argc, argv);
+    int result = 0;
+    std::shared_ptr<WarehouseSearch> node;
+    rclcpp::executors::SingleThreadedExecutor executor;
+    std::thread spin_thread;
+
+    try {
+        node = std::make_shared<WarehouseSearch>();
+        executor.add_node(node);
+        spin_thread = std::thread([&executor]() { executor.spin(); });
+
+        const auto map_deadline = std::chrono::steady_clock::now() +
+            std::chrono::duration<double>(node->navigationTimeout());
+        while (rclcpp::ok() && node->needsMap() && !node->mapAvailable() &&
+               std::chrono::steady_clock::now() < map_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (node->needsMap() && !node->mapAvailable()) {
+            RCLCPP_ERROR(node->get_logger(), "Timed out waiting for the occupancy grid.");
+            result = 1;
+        } else if (node->suggestWaypointsOnly() || node->waypoints().empty()) {
+            if (node->waypoints().empty() && !node->suggestWaypointsOnly()) {
+                RCLCPP_WARN(node->get_logger(), "No configured waypoints; printing map-based suggestions only.");
+            }
+            node->suggestWaypoints();
+        } else {
+            Navigator navigator(true, false);
+            const auto start_pose = node->defaultInitialPose();
+            navigator.SetInitialPose(start_pose);
+            navigator.WaitUntilNav2Active();
+
+            for (std::size_t i = 0; i < node->waypoints().size() && rclcpp::ok(); ++i) {
+                RCLCPP_INFO(node->get_logger(), "Navigating to waypoint %zu.", i + 1);
+                if (!navigator.GoToPose(poseAt(node->waypoints()[i])) ||
+                    !waitForSuccess(navigator, node->navigationTimeout())) {
+                    RCLCPP_ERROR(node->get_logger(), "Navigation failed or timed out at waypoint %zu.", i + 1);
+                    result = 1;
+                    break;
+                }
+                if (!navigator.Spin(2.0 * search_core::PI) ||
+                    !waitForSuccess(navigator, node->spinTimeout())) {
+                    RCLCPP_ERROR(node->get_logger(), "Scan spin failed or timed out at waypoint %zu.", i + 1);
+                    result = 1;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::duration<double>(node->scanPause()));
+            }
+
+            if (result == 0 && rclcpp::ok() &&
+                (!navigator.GoToPose(start_pose) ||
+                 !waitForSuccess(navigator, node->navigationTimeout()))) {
+                RCLCPP_ERROR(node->get_logger(), "Failed to return to the configured warehouse start pose.");
+                result = 1;
+            }
+        }
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "warehouse_search failed: %s\n", error.what());
+        result = 1;
+    }
+
+    executor.cancel();
+    if (spin_thread.joinable()) spin_thread.join();
+    if (rclcpp::ok()) rclcpp::shutdown();
+    return result;
+}

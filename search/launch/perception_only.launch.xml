@@ -6,7 +6,7 @@
         <param from="$(var config)"/>
     </node>
     <node pkg="search" exec="person_localizer"
-        name="perception_only"
+        name="person_localizer"
         output="screen">
         <param from="$(var config)"/>
     </node>

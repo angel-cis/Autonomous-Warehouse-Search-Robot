@@ -1,31 +1,15 @@
-search_node:
+warehouse_search:
   ros__parameters:
     use_sim_time: true
-    depth_topic: /camera/depth/image_raw  #Replace with the actual depth topic name
-    depth_info_topic: /camera/depth/camera_info  #Replace with the actual depth info topic name
-    detection_topic: /people/detections
     map_topic: /map
-    min_confidence: 0.5
-    max_image_delta_seconds: 0.08
-    min_depth_m: 0.35
-    max_depth_m: 8.0
-    merge_radius_m: 0.6
-    confirmation_hits: 2
-    min_frame_separation_seconds: 0.2
-    reliable_range_m: 3.0   #placeholder: measure the reliable range of the camera and set this parameter accordingly
-    camera_horizontal_fov_deg: 70.0
-    scan_views: 8
+    reliable_range_m: 3.0  # Measure the reliable detection range and update this value.
     scan_pause_seconds: 2.0
     navigation_timeout_seconds: 180.0
     spin_timeout_seconds: 45.0
-    retry_offset_m: 0.55
-    robot_clearance_radius_m: 0.32
     require_map: true
     suggest_waypoints_only: false
     suggest_max_waypoints: 24
-
     warehouse_initial_pose: [2.12, -21.3, 1.57]
-    report_csv_path: warehouse_people.csv
 
 person_detector:
   ros__parameters:
@@ -43,7 +27,7 @@ person_localizer:
   ros__parameters:
     use_sim_time: true
     depth_topic: /camera/depth/image_raw
-    camera_info_topic: /camera/depth/camera_info
+    camera_info_topic: /camera/color/camera_info
     detections_topic: /people/detections
     min_confidence: 0.6
     max_image_delta_seconds: 0.08

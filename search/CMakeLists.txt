@@ -40,6 +40,7 @@ install(TARGETS warehouse_navigation
   DESTINATION lib/${PROJECT_NAME})
 
 add_executable(person_localizer src/person_localizer.cpp)
+target_include_directories(person_localizer PRIVATE include)
 ament_target_dependencies(person_localizer
   rclcpp
   sensor_msgs
@@ -58,6 +59,7 @@ find_package(rclcpp_action REQUIRED)
 find_package(navigation REQUIRED)
 find_package(geometry_msgs REQUIRED)
 add_executable(search_node src/search_node.cpp)
+target_include_directories(search_node PRIVATE include)
 ament_target_dependencies(search_node
   rclcpp
   rclcpp_action
@@ -84,6 +86,8 @@ endif()
 # Install
 install(TARGETS search_node
   DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY include/
+  DESTINATION include)
 install(DIRECTORY launch
   DESTINATION share/${PROJECT_NAME}/
 )
@@ -95,4 +99,5 @@ if(BUILD_TESTING)
   add_test(NAME search_core_geometry_and_association COMMAND search_core_test)
 endif()
 
+ament_export_include_directories(include)
 ament_package()
