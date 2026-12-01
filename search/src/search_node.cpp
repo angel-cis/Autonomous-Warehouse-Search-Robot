@@ -78,6 +78,21 @@ namespace {
     }
 }
 
+const double PI = search_core::PI;
+double seconds(const builtin_interfaces::msg::Time &time) {
+    return static_cast<double>(time.sec) + 1e-9 * static_cast<double>(time.nanosec);
+}
+bool hasStamp(const builtin_interfaces::msg::Time &stamp) { return stamp.sec!=0 || stamp.nanosec!=0; }
+geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &w) {
+    auto out = std::make_shared<geometry_msgs::msg::Pose>();
+    out->position.x = w.map_x;
+    out->position.y = w.map_y;
+    tf2::Quaternion q;
+    q.setRPY(0.0, 0.0, w.start_yaw_radians);
+    out->orientation = tf2::toMsg(q);
+    return out;
+}
+
 /**
  * Coordinates warehouse exploration, sensor synchronization, person
  * localization, TF lookup, duplicate merging, and report generation.
@@ -173,5 +188,91 @@ public:
                 pending_.push_back({std::move(msg), std::chrono::steady_clock::now()});
                 while (pending_.size() > 30) pending_.pop_front();
             });
+
+            /**
+             * Detection frames are counted and queued separately from depth
+             * and camera calibration callbacks. Empty frames do not enter the
+             * localization pipeline, and the queue keeps only recent samples.
+             */
+            detections_sub_ = create_subscription<vision_msgs::msg::Detection2DArray>(detection_topic,rclcpp::QoS(10).reliable(), [this](vision_msgs::msg::Detection2DArray::ConstSharedPtr msg) {
+                if (!hasStamp(msg->header.stamp)) return;
+                frames_seen_.fetch_add(1);
+                if (msg->detections.empty()) return;
+                pending_.push_back({msg,std::chrono::steady_clock::now()});
+                while (pending_.size() > 30) pending_.pop_front();
+            });
+
+            /**
+             * Map updates and visualization publishers stay separate from
+             * sensor subscriptions. Timers drain pending detections and redraw
+             * confirmed-person markers at a lower, bounded cadence.
+             */
+            map_sub_=create_subscription<nav_msgs::msg::OccupancyGrid>(map_topic,rclcpp::QoS(1).reliable().transient_local(), [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr msg) {
+                std::lock_guard<std::mutex> lk(mutex); map_ = std::move(msg);
+            });
+            markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("/people/markers", rclcpp::QoS(5).reliable().transient_local());
+            cov_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("/people/covariances", rclcpp::QoS(5).reliable().transient_local());
+            fusion_timer_ = create_wall_timer(100ms, [this]() { processPending(); });
+            marker_timer_ = create_wall_timer(500ms, [this]() { publishMarkers(); });
+            RCLCPP_INFO(get_logger(), "Warehouse search node initialized. Subscribed to %s, %s, %s, and publishing markers to /people/markers.", depth_topic.c_str(), info_topic.c_str(), detection_topic.c_str());
+        }
+
+        /**
+         * Supplies the configured warehouse start pose to navigation callers.
+         * This is a convenience over converting the waypoint again at each site.
+         */
+        geometry_msgs::msg::Pose defaultInitialPose() const {
+            return *poseAt(default_inital_);
+        }
+
+        /**
+         * Reports whether the occupancy grid has arrived. Callers use this to
+         * gate grid-dependent navigation instead of constructing partial plans.
+         */
+        bool mapAvailable() const {
+            std::lock_guard<std::map_mutex> lk(map_mutex);
+            return bool(map_);
+        }
+
+        /**
+         * Indicates whether an active warehouse search requires a live map.
+         * Suggest-only mode can remain useful even when no grid is needed.
+         */
+        bool needsMap() const {
+            return require_map_;
+        }
+
+        /**
+         * Reports whether navigation planning should stop after suggesting
+         * waypoints instead of executing the full warehouse survey.
+         */
+        bool suggestWaypointsOnly() const {
+            return suggest_only_;
+        }
+
+        /**
+         * Exposes the configured survey route. Existing values are not copied
+         * or mutated here; callers may only inspect the node's waypoint list.
+         */
+        const std::vector<Waypoint>& waypoints() const {
+            return waypoints_;
+        }
+
+        /**
+         * Returns an independent grid snapshot for planning code. A missing map
+         * is represented explicitly rather than as an invalid or empty grid.
+         */
+        std::optional<search_core::Grid> grid() const {
+            std::lock_guard<std::map_mutex> lk(map_mutex);
+            if (!map_) return std::nullopt;
+            search_core::Grid grid;
+            grid.width = static_cast<int>(map_->info.width);
+            grid.height = static_cast<int>(map_->info.height);
+            grid.resolution = map_->info.resolution;
+            grid.origin_x = map_->info.origin.position.x;
+            grid.origin_y = map_->info.origin.position.y;
+            grid.origin_yaw = tf2::getYaw(map_->info.origin.orientation);
+            grid.data = map_->data;
+            return grid;
         }
     }
