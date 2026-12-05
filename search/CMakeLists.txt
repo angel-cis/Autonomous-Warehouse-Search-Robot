@@ -22,6 +22,27 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(navigation REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(rclcpp_action REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(nav_msgs REQUIRED)
+
+set(perception_deps
+  rclcpp
+  sensor_msgs
+  vision_msgs
+  visualization_msgs
+  geometry_msgs
+  tf2
+  tf2_ros
+  tf2_geometry_msgs
+)
+
+add_library(person_tracker STATIC src/person_tracker.cpp)
+
+set_target_properties(person_tracker PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+target_include_directories(person_tracker PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+
+ament_target_dependencies(person_tracker ${perception_deps})
 
 add_executable(warehouse_navigation
   src/warehouse_nav.cpp
@@ -36,61 +57,61 @@ ament_target_dependencies(warehouse_navigation
   tf2_ros
 )
 
-install(TARGETS warehouse_navigation
-  DESTINATION lib/${PROJECT_NAME})
+# install(TARGETS warehouse_navigation
+#   search_node
+#   DESTINATION lib/${PROJECT_NAME})
 
 add_executable(person_localizer src/person_localizer.cpp)
-target_include_directories(person_localizer PRIVATE include)
+# target_include_directories(person_localizer PRIVATE include) DELETE IF NOT NEEDED
 ament_target_dependencies(person_localizer
-  rclcpp
-  sensor_msgs
-  vision_msgs
-  visualization_msgs
-  geometry_msgs
-  tf2
-  tf2_ros
-  tf2_geometry_msgs
+  ${perception_deps}
+  std_srvs
 )
+target_link_libraries(person_localizer person_tracker)
 
-install(TARGETS person_localizer
-  DESTINATION lib/${PROJECT_NAME})
+# install(TARGETS person_localizer
+#   DESTINATION lib/${PROJECT_NAME})
 
-find_package(rclcpp_action REQUIRED)
-find_package(navigation REQUIRED)
-find_package(geometry_msgs REQUIRED)
 add_executable(search_node src/search_node.cpp)
-target_include_directories(search_node PRIVATE include)
+# target_include_directories(search_node PRIVATE include) DELETE IF NOT NEEDED
 ament_target_dependencies(search_node
-  rclcpp
+  ${perception_deps}
   rclcpp_action
   navigation
+  nav_msgs
   nav2_msgs
-  sensor_msgs
-  vision_msgs
-  visualization_msgs
-  geometry_msgs
-  tf2
-  tf2_ros
-  tf2_geometry_msgs
 )
 
+target_link_libraries(search_node person_tracker)
+
 # Link against the navigator target if it exists, otherwise print an error message
-if(TARGET navigator) 
-  target_link_libraries(search_node navigator)
-elseif(TARGET navigation::navigator) 
+if(TARGET navigation::navigator) 
   target_link_libraries(search_node navigation::navigator)
+elseif(TARGET navigator)
+  target_link_libraries(search_node navigator)
 else()
-  message(FATAL_ERROR "MRTP navigation package found, but its exported navigator target is missing. Build MRTP/src/navigation and source the overlay before building this package.")
+  message(FATAL_ERROR "Neither 'navigation::navigator' nor 'navigator' target found. Please ensure the navigation package is built and available.")
 endif()
 
 # Install
-install(TARGETS search_node
-  DESTINATION lib/${PROJECT_NAME})
+# install(TARGETS search_node
+#   DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/
   DESTINATION include)
-install(DIRECTORY launch
-  DESTINATION share/${PROJECT_NAME}/
+install(DIRECTORY launch/
+  DESTINATION share/${PROJECT_NAME}/launch)
+install(TARGETS
+  warehouse_navigation
+  person_localizer
+  search_node
+  DESTINATION lib/${PROJECT_NAME}/
 )
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/config")
+  install(DIRECTORY config
+    DESTINATION share/${PROJECT_NAME}/
+  )
+endif()
 
 if(BUILD_TESTING)
   enable_testing()
