@@ -8,15 +8,18 @@
 #include <optional>
 #include <utility>
 #include <vector>
+#include <cstring>
+#include <functional>
+#include <queue>
 
 namespace search_core {
 
 constexpr double PI = 3.14159265358979323846;
 
 struct Waypoint {
-    double map_x = 0.0;
-    double map_y = 0.0;
-    double start_yaw_radians = 0.0;
+    double x = 0.0;
+    double y = 0.0;
+    double yaw = 0.0;
 };
 
 struct Grid {
@@ -26,7 +29,7 @@ struct Grid {
     double origin_x = 0.0;
     double origin_y = 0.0;
     double origin_yaw = 0.0;
-    std::vector<std::int8_t> data;
+    std::vector<std::int8_t> cells;
 };
 
 struct Person {
@@ -50,14 +53,23 @@ inline double distanceSquared(double x1, double y1, double x2, double y2) {
     return dx * dx + dy * dy;
 }
 
+inline double distance(double ax, double ay, double bx, double by) {
+    return std::hypot(ax - bx, ay - by);
+}
+
+inline double wrap(double angle) {
+    const double wrapped = std::atan2(std::sin(angle), std::cos(angle));
+    return wrapped <= -PI ? PI : wrapped;
+}
+
 inline bool isCellFree(const Grid &grid, int x, int y) {
     if (x < 0 || y < 0 || x >= grid.width || y >= grid.height) return false;
     const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(grid.width) +
                        static_cast<std::size_t>(x);
-    return index < grid.data.size() && grid.data[index] == 0;
+    return index < grid.cells.size() && grid.cells[index] == 0;
 }
 
-inline bool cellToWorld(const Grid &grid, int x, int y, double &world_x, double &world_y) {
+inline bool cellToWorld(const Grid & grid, int x, int y, double &world_x, double &world_y) {
     if (grid.width <= 0 || grid.height <= 0 || x < 0 || y < 0 || x >= grid.width ||
         y >= grid.height || !std::isfinite(grid.resolution) || grid.resolution <= 0.0 ||
         !std::isfinite(grid.origin_x) || !std::isfinite(grid.origin_y) ||
