@@ -28,6 +28,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <std_srvs/srv/trigger.hpp>
 
 using namespace std::chrono_literals;
 namespace {
@@ -51,30 +52,38 @@ bool stamped(const builtin_interfaces::msg::Time &t) { return t.sec!=0 || t.nano
  * observations. This node only subscribes and publishes perception markers;
  * it never sends navigation goals.
  */
-class PersonLocalizer final : public rclcpp::Node {
+// 
+namespace search {
+}
+
+namespace PersonTracker {
+
+}
+
 public:
   /**
    * Declares topics and localization thresholds, validates the parameters,
    * and connects subscriptions, timers, and the marker publisher.
    */
-  PersonLocalizer()
-  : Node("person_localizer"),
+  explicit PersonLocalizer(rclcpp::Node & node)
+  : Node("person_localizer"), tracker_(*this),
     buffer_(std::make_shared<tf2_ros::Buffer>(get_clock())),
     listener_(std::make_shared<tf2_ros::TransformListener>(*buffer_)) {
     const auto depth_topic=declare_parameter<std::string>("depth_topic", "/camera/depth/image_raw");
     const auto info_topic=declare_parameter<std::string>("camera_info_topic", "/camera/color/camera_info");
     const auto detection_topic=declare_parameter<std::string>("detections_topic", "/people/detections");
-    min_confidence_=declare_parameter<double>("min_confidence",0.60);
-    max_delta_=declare_parameter<double>("max_image_delta_seconds",0.08);
-    depth_min_=declare_parameter<double>("min_depth_m",0.35);
-    depth_max_=declare_parameter<double>("max_depth_m",8.0);
-    torso_valid_fraction_=declare_parameter<double>("min_torso_valid_fraction",.25);
-    torso_consensus_=declare_parameter<double>("min_torso_depth_consensus",.60);
-    torso_max_mad_=declare_parameter<double>("max_torso_depth_mad_m",.35);
-    merge_radius_=declare_parameter<double>("merge_radius_m",0.60);
-    frame_sep_=declare_parameter<double>("min_frame_separation_seconds",0.20);
-    min_hits_=declare_parameter<int>("confirmation_hits",2);
-    report_path_=declare_parameter<std::string>("report_csv_path","warehouse_people.csv");
+    const auto trigger_topic=declare_parameter<std::string>("trigger_topic", "/trigger");
+    min_confidence_=node_.declare_parameter<double>("min_confidence",0.60);
+    max_delta_=node_.declare_parameter<double>("max_image_delta_seconds",0.08);
+    depth_min_=node_.declare_parameter<double>("min_depth_m",0.35);
+    depth_max_=node_.declare_parameter<double>("max_depth_m",8.0);
+    torso_valid_fraction_=node_.declare_parameter<double>("min_torso_valid_fraction",.25);
+    torso_consensus_=node_.declare_parameter<double>("min_torso_depth_consensus",.60);
+    torso_max_mad_=node_.declare_parameter<double>("max_torso_depth_mad_m",.35);
+    merge_radius_=node_.declare_parameter<double>("merge_radius_m",0.60);
+    frame_sep_=node_.declare_parameter<double>("min_frame_separation_seconds",0.20);
+    min_hits_=node_.declare_parameter<int>("confirmation_hits",2);
+    report_path_=node_.declare_parameter<std::string>("report_csv_path","warehouse_people.csv");
     if(!std::isfinite(min_confidence_)||min_confidence_<=0||min_confidence_>1||
        !std::isfinite(max_delta_)||max_delta_<=0||
        !std::isfinite(depth_min_)||!std::isfinite(depth_max_)||
@@ -112,13 +121,15 @@ public:
     marker_timer_=create_wall_timer(500ms,[this]{publishMarkers();});
     RCLCPP_INFO(get_logger(),"Perception only: %s and %s -> %s -> /people/markers. NO navigation goals.",
                 depth_topic.c_str(),info_topic.c_str(),detection_topic.c_str());
+    
+    
   }
 
   /**
    * Writes confirmed tracks to the configured CSV and reports final counts
    * for confirmed people, accepted detections, and rejected observations.
    */
-  void finalReport() const {
+  void printFinalReport() const {
     std::lock_guard<std::mutex> lock(state_mutex_);
     std::ofstream csv(report_path_);
     if(csv)csv<<"person_id,map_x_m,map_y_m,detections,observation_scatter_m\n";
@@ -185,6 +196,8 @@ private:
     const double w=det.bbox.size_x,h=det.bbox.size_y;
     if(!std::isfinite(u)||!std::isfinite(v)||!std::isfinite(w)||!std::isfinite(h)||
        w<8||h<8)return std::nullopt;
+    // Central 46% x 34% of the box, so samples land on the body rather than
+    // the background around it, on a grid of about 23 x 23 whatever its size.
     const int xa=std::max(0,int(std::floor(u-.23*w)));
     const int xb=std::min(int(image.width)-1,int(std::ceil(u+.23*w)));
     const int ya=std::max(0,int(std::floor(v-.17*h)));
@@ -250,6 +263,8 @@ private:
         if(error<delta){delta=error;matching_depth=frame;}
       }
       if(!matching_depth||!calibration_||delta>max_delta_){
+        // Retry for up to 2 s while a closer depth frame could still arrive.
+        // Once depth newer than the tolerance window is in, none later can match.
         if(wall_now-item.received_at<2s&&latest<stampSec(msg.header.stamp)+max_delta_)
           retry.push_back(item);
         else ++depth_rejected_;
@@ -268,6 +283,8 @@ private:
       }
       geometry_msgs::msg::TransformStamped transform;
       try {
+        // Zero timeout: this runs under state_mutex_, so a missing transform
+        // is retried on the next tick rather than waited for here.
         transform=buffer_->lookupTransform("map",msg.header.frame_id,
             rclcpp::Time(msg.header.stamp),rclcpp::Duration::from_seconds(0.0));
       }catch(const tf2::TransformException &error){
@@ -281,6 +298,8 @@ private:
       for(const auto &det:msg.detections){
         bool person=false;
         for(const auto &hypothesis:det.results) {
+          // "0" is the COCO class index for person, which YOLO models may
+          // report in place of a name.
           if((hypothesis.hypothesis.class_id=="person"||hypothesis.hypothesis.class_id=="0")&&
              hypothesis.hypothesis.score>=min_confidence_) {person=true;break;}
         }
@@ -293,6 +312,8 @@ private:
             info.k[0],info.k[4],info.k[2],info.k[5],
             camera_point.point.x,camera_point.point.y,camera_point.point.z);
         tf2::doTransform(camera_point,map_point,transform);
+        // A torso below the floor or above ~2.6 m means bad depth or a bad
+        // transform. Such points are dropped without counting as rejections.
         if(!std::isfinite(map_point.point.x)||!std::isfinite(map_point.point.y)||
            !std::isfinite(map_point.point.z)||map_point.point.z<-.25||map_point.point.z>2.6)
           continue;
@@ -302,6 +323,7 @@ private:
         if(search_core::addObservation(people_,map_point.point.x,map_point.point.y,
              stampSec(msg.header.stamp),bearing,merge_radius_,frame_sep_,next_id_,updated)){
           ++accepted_;
+          // Log once, on the hit that reaches confirmation.
           for(const auto &p:people_)if(p.id==updated&&p.hits==min_hits_){
             RCLCPP_INFO(get_logger(),"CONFIRMED P%d at map (%.2f,%.2f)",p.id,p.x,p.y);
             break;
