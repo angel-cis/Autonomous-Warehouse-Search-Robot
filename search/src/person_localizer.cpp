@@ -196,6 +196,8 @@ private:
     const double w=det.bbox.size_x,h=det.bbox.size_y;
     if(!std::isfinite(u)||!std::isfinite(v)||!std::isfinite(w)||!std::isfinite(h)||
        w<8||h<8)return std::nullopt;
+    // Central 46% x 34% of the box, so samples land on the body rather than
+    // the background around it, on a grid of about 23 x 23 whatever its size.
     const int xa=std::max(0,int(std::floor(u-.23*w)));
     const int xb=std::min(int(image.width)-1,int(std::ceil(u+.23*w)));
     const int ya=std::max(0,int(std::floor(v-.17*h)));
@@ -261,6 +263,8 @@ private:
         if(error<delta){delta=error;matching_depth=frame;}
       }
       if(!matching_depth||!calibration_||delta>max_delta_){
+        // Retry for up to 2 s while a closer depth frame could still arrive.
+        // Once depth newer than the tolerance window is in, none later can match.
         if(wall_now-item.received_at<2s&&latest<stampSec(msg.header.stamp)+max_delta_)
           retry.push_back(item);
         else ++depth_rejected_;
@@ -279,6 +283,8 @@ private:
       }
       geometry_msgs::msg::TransformStamped transform;
       try {
+        // Zero timeout: this runs under state_mutex_, so a missing transform
+        // is retried on the next tick rather than waited for here.
         transform=buffer_->lookupTransform("map",msg.header.frame_id,
             rclcpp::Time(msg.header.stamp),rclcpp::Duration::from_seconds(0.0));
       }catch(const tf2::TransformException &error){
@@ -292,6 +298,8 @@ private:
       for(const auto &det:msg.detections){
         bool person=false;
         for(const auto &hypothesis:det.results) {
+          // "0" is the COCO class index for person, which YOLO models may
+          // report in place of a name.
           if((hypothesis.hypothesis.class_id=="person"||hypothesis.hypothesis.class_id=="0")&&
              hypothesis.hypothesis.score>=min_confidence_) {person=true;break;}
         }
@@ -304,6 +312,8 @@ private:
             info.k[0],info.k[4],info.k[2],info.k[5],
             camera_point.point.x,camera_point.point.y,camera_point.point.z);
         tf2::doTransform(camera_point,map_point,transform);
+        // A torso below the floor or above ~2.6 m means bad depth or a bad
+        // transform. Such points are dropped without counting as rejections.
         if(!std::isfinite(map_point.point.x)||!std::isfinite(map_point.point.y)||
            !std::isfinite(map_point.point.z)||map_point.point.z<-.25||map_point.point.z>2.6)
           continue;
@@ -313,6 +323,7 @@ private:
         if(search_core::addObservation(people_,map_point.point.x,map_point.point.y,
              stampSec(msg.header.stamp),bearing,merge_radius_,frame_sep_,next_id_,updated)){
           ++accepted_;
+          // Log once, on the hit that reaches confirmation.
           for(const auto &p:people_)if(p.id==updated&&p.hits==min_hits_){
             RCLCPP_INFO(get_logger(),"CONFIRMED P%d at map (%.2f,%.2f)",p.id,p.x,p.y);
             break;

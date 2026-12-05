@@ -34,6 +34,10 @@ Pose::SharedPtr makePose(double x, double y, double yaw = 0.0)
     return pose;
 }
 
+/**
+ * Has no timeout: if the Nav2 task never completes, this never returns.
+ * search_node.cpp has a version that takes one.
+ */
 bool waitForSuccess(Navigator& navigator)
 {
     while (rclcpp::ok() && !navigator.IsTaskComplete())
@@ -44,7 +48,12 @@ bool waitForSuccess(Navigator& navigator)
            navigator.GetResult() ==
            rclcpp_action::ResultCode::SUCCEEDED;
 }
-// Using Map frame for robots position
+/**
+ * Reads where the robot actually is (map -> base_link) instead of assuming a
+ * fixed start, so "return home" goes back to the real starting point.
+ * Retries for about 4 s while localization comes up, and returns nullptr if
+ * the transform never appears.
+ */
 Pose::SharedPtr getRobotPose(
     tf2_ros::Buffer& tfBuffer, Navigator& navigator
 ){
@@ -86,6 +95,13 @@ Pose::SharedPtr getRobotPose(
 }
 
 
+/**
+ * Standalone navigation smoke test with no perception: reads the start pose
+ * from TF, visits two hard-coded test waypoints with a full spin at each,
+ * then drives back to the start. search_node.cpp is the configurable version
+ * of this route. Exits 0 once it starts driving, even if a waypoint or the
+ * return home fails.
+ */
 int main(int argc, char** argv)
 {
     rclcpp::init(argc, argv);
@@ -139,14 +155,16 @@ int main(int argc, char** argv)
 
     std::vector<Pose::SharedPtr> waypoints;
 
-//Test waypoints
+    // Test waypoints 0.5 m and 1.0 m ahead of the usual warehouse spawn pose
+    // (2.12, -21.3, facing +y).
     waypoints.push_back(makePose(2.120, -20.800, 1.570));
     waypoints.push_back(makePose(2.120, -20.300, 1.570));
 
 
     constexpr double fullTurn = 6.283185307179586;
 
-    // Visit every waypoint
+    // Visit every waypoint. Unlike search_node, a failed goal or spin is
+    // logged and skipped rather than ending the run.
     for (size_t i = 0; i < waypoints.size(); i++){
         RCLCPP_INFO(
             navigator.get_logger(),

@@ -24,6 +24,11 @@ namespace {
 
 using search_core::Waypoint;
 
+/**
+ * Compiled-in fallback route, used only when the waypoints parameter is
+ * empty. With both empty, the node prints map-based suggestions and does not
+ * move the robot.
+ */
 const std::vector<Waypoint> WAREHOUSE_WAYPOINTS = {
     // {map_x, map_y, start_yaw_radians},  // Measure in RViz
 };
@@ -37,6 +42,11 @@ geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &waypoint) {
     return pose;
 }
 
+/**
+ * Polls the current Nav2 task until it finishes, the timeout passes or ROS
+ * shuts down. Only a SUCCEEDED result counts. A timeout ends the wait but
+ * does not cancel the task, so the robot may still be moving.
+ */
 bool waitForSuccess(Navigator &navigator, double timeout_seconds) {
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::duration<double>(timeout_seconds);
@@ -52,9 +62,16 @@ bool waitForSuccess(Navigator &navigator, double timeout_seconds) {
 /**
  * Owns warehouse map configuration and suggestions. Perception runs in the
  * separate PersonLocalizer node, avoiding duplicate detection subscriptions.
+ * The route itself is driven from main(), which blocks on Nav2 while this
+ * node keeps receiving the map on its own executor thread.
  */
 class WarehouseSearch final : public rclcpp::Node {
 public:
+    /**
+     * Reads and validates every parameter up front and throws on a bad value,
+     * so a broken warehouse.yaml fails at launch rather than halfway through
+     * a route.
+     */
     WarehouseSearch() : Node("warehouse_search") {
         const auto map_topic = declare_parameter<std::string>("map_topic", "/map");
         reliable_range_ = declare_parameter<double>("reliable_range_m", 3.0);
@@ -74,6 +91,9 @@ public:
         }
         initial_pose_ = {initial[0], initial[1], initial[2]};
 
+        // ROS 2 parameters cannot hold nested arrays, so waypoints arrive as a
+        // flat list of x, y, yaw triples. A non-empty list replaces
+        // WAREHOUSE_WAYPOINTS entirely rather than extending it.
         const auto flat_waypoints =
             declare_parameter<std::vector<double>>("waypoints", std::vector<double>{});
         if (flat_waypoints.size() % 3 != 0) {
@@ -101,6 +121,8 @@ public:
             throw std::runtime_error("Invalid warehouse search parameter values");
         }
 
+        // Transient-local matches map_server's latched /map, so the map still
+        // arrives if this node starts after it was published.
         map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
             map_topic, rclcpp::QoS(1).reliable().transient_local(),
             [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr message) {
@@ -119,6 +141,7 @@ public:
         return static_cast<bool>(map_);
     }
 
+    /** Suggestion mode always needs the map, whatever require_map says. */
     bool needsMap() const {
         return require_map_ || suggest_only_;
     }
@@ -143,6 +166,11 @@ public:
         return waypoints_;
     }
 
+    /**
+     * Copies the latest map out under the lock, so the slow suggestion search
+     * works on a stable snapshot while the subscription stays free to replace
+     * map_.
+     */
     std::optional<search_core::Grid> grid() const {
         std::lock_guard<std::mutex> lock(map_mutex_);
         if (!map_) return std::nullopt;
@@ -160,6 +188,11 @@ public:
     /**
      * Selects free-cell viewpoints greedily by reliable-range coverage. The
      * resulting zero-yaw poses are suggestions and must be reviewed in RViz.
+     *
+     * Free cells are sampled on a coarse lattice, and each candidate viewpoint
+     * "sees" every sample within reliable_range_m in a straight line. Walls
+     * and shelves are not checked for line of sight, so a suggestion can claim
+     * to cover the far side of a rack. Prints the route; never moves the robot.
      */
     void suggestWaypoints() const {
         const auto grid_opt = grid();
@@ -183,6 +216,8 @@ public:
             return;
         }
 
+        // Smallest lattice spacing, in cells, that keeps the lattice within
+        // `limit` points. This bounds the work on large maps.
         const auto strideForLimit = [&occupancy](std::size_t limit) {
             int low = 1;
             int high = std::max(occupancy.width, occupancy.height);
@@ -199,16 +234,23 @@ public:
             return low;
         };
         const int max_dimension = std::max(occupancy.width, occupancy.height);
+        // Clamped to the map size so a huge range cannot overflow int.
         const auto cellsForMeters = [&occupancy, max_dimension](double meters) {
             return static_cast<int>(std::min(
                 std::ceil(meters / occupancy.resolution), static_cast<double>(max_dimension)));
         };
+        // Coverage samples sit at least 0.30 m apart and candidate viewpoints at
+        // least max(0.9 m, 0.55 x reliable range) apart; both lattices widen
+        // further on big maps to stay within 10,000 and 1,000 points.
         const int sample_stride = std::max(cellsForMeters(0.30), strideForLimit(10000));
         const int candidate_stride = std::max(
             cellsForMeters(std::max(0.9, reliable_range_ * 0.55)), strideForLimit(1000));
 
         const int sample_columns = (occupancy.width - 1) / sample_stride + 1;
         const int sample_rows = (occupancy.height - 1) / sample_stride + 1;
+        // sample_at maps a lattice position to its index in `samples`, or -1
+        // for a non-free cell, so each candidate scans only the lattice window
+        // inside its range instead of every sample.
         std::vector<int> sample_at(static_cast<std::size_t>(sample_columns) * sample_rows, -1);
         std::vector<std::pair<int, int>> samples;
         for (int sample_y = 0; sample_y < sample_rows; ++sample_y) {
@@ -246,6 +288,8 @@ public:
                 const int max_sample_x = x + std::min(occupancy.width - 1 - x, range_cells);
                 const int min_sample_y = y - std::min(y, range_cells);
                 const int max_sample_y = y + std::min(occupancy.height - 1 - y, range_cells);
+                // Lattice columns and rows inside the range window, rounding the
+                // lower bound up to the next lattice point.
                 const int first_sample_x = min_sample_x / sample_stride +
                                            (min_sample_x % sample_stride != 0);
                 const int last_sample_x = max_sample_x / sample_stride;
@@ -273,6 +317,9 @@ public:
             return;
         }
 
+        // Greedy set cover: repeatedly take the candidate that sees the most
+        // samples not yet covered. Stops at 95% coverage, at
+        // suggest_max_waypoints, or when no candidate adds anything new.
         std::vector<std::uint8_t> covered(samples.size(), 0);
         std::vector<Waypoint> route;
         std::size_t covered_count = 0;
@@ -303,6 +350,9 @@ public:
             if (static_cast<double>(covered_count) / static_cast<double>(samples.size()) >= 0.95) break;
         }
 
+        // Order the picks as a nearest-neighbor tour from the start pose. It
+        // uses straight-line distance, so two goals on opposite sides of a
+        // shelf row look close even when the drive between them is long.
         double previous_x = initial_pose_.map_x;
         double previous_y = initial_pose_.map_y;
         std::vector<Waypoint> ordered;
@@ -350,6 +400,13 @@ private:
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
 };
 
+/**
+ * Waits for the map when one is needed, then does one of three things: fails
+ * if it did not arrive in time; prints waypoint suggestions and exits without
+ * moving; or drives the route, spinning a full turn at each waypoint, and
+ * returns to the start pose. Any failed goal or spin ends the route there,
+ * and the robot is not sent home.
+ */
 int main(int argc, char **argv) {
     rclcpp::init(argc, argv);
     int result = 0;
@@ -360,8 +417,11 @@ int main(int argc, char **argv) {
     try {
         node = std::make_shared<WarehouseSearch>();
         executor.add_node(node);
+        // Spin the node on its own thread so the map keeps arriving while this
+        // thread blocks on Nav2. The Navigator is a separate node.
         spin_thread = std::thread([&executor]() { executor.spin(); });
 
+        // The map wait reuses navigation_timeout_seconds as its deadline.
         const auto map_deadline = std::chrono::steady_clock::now() +
             std::chrono::duration<double>(node->navigationTimeout());
         while (rclcpp::ok() && node->needsMap() && !node->mapAvailable() &&
@@ -396,6 +456,8 @@ int main(int argc, char **argv) {
                     result = 1;
                     break;
                 }
+                // Hold still after the spin so perception can catch up on the
+                // last frames of the scan before the robot moves on.
                 std::this_thread::sleep_for(std::chrono::duration<double>(node->scanPause()));
             }
 

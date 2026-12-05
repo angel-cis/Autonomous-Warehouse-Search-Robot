@@ -25,6 +25,8 @@ find_package(rclcpp_action REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(nav_msgs REQUIRED)
 
+# Message and TF packages shared by the tracker library and the nodes that
+# handle camera data, so they all build against the same set.
 set(perception_deps
   rclcpp
   sensor_msgs
@@ -36,6 +38,10 @@ set(perception_deps
   tf2_geometry_msgs
 )
 
+# Tracking code shared by person_localizer and search_node. The include path
+# is PUBLIC, so anything that links person_tracker gets include/ as well.
+# Position-independent code lets this static library go into shared libraries
+# as well as executables.
 add_library(person_tracker STATIC src/person_tracker.cpp)
 
 set_target_properties(person_tracker PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -44,6 +50,7 @@ target_include_directories(person_tracker PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRE
 
 ament_target_dependencies(person_tracker ${perception_deps})
 
+# Standalone navigation smoke test: drives two test waypoints, no perception.
 add_executable(warehouse_navigation
   src/warehouse_nav.cpp
 )
@@ -115,6 +122,8 @@ endif()
 
 if(BUILD_TESTING)
   enable_testing()
+  # core.hpp is header-only and has no ROS includes, so the test needs only
+  # the include path and no ament dependencies.
   add_executable(search_core_test test/test_core.cpp)
   target_include_directories(search_core_test PRIVATE include)
   add_test(NAME search_core_geometry_and_association COMMAND search_core_test)

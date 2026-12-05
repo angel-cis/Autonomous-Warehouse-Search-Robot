@@ -5,6 +5,17 @@ from sensor_msgs.msg import Image
 
 
 class PersonDetector(Node):
+    """
+    Scaffold for the person detector: it runs no model and publishes nothing.
+
+    For now it only logs that camera frames arrive, on a hard-coded topic; the
+    image_topic and model parameters in warehouse.yaml are not read yet.
+
+    When finished, it must publish vision_msgs/Detection2DArray on
+    /people/detections, keeping only class "person" (or COCO id "0") above
+    min_confidence. Each message must carry its input image's header
+    unchanged: person_localizer matches depth and TF by that stamp and frame.
+    """
 
     def __init__(self):
         super().__init__('person_detector')
