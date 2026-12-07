@@ -1,17 +1,21 @@
 #include <search/core.hpp>
+#include <search/person_tracker.cpp>
 #include <navigation/navigation.hpp>
+#include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <geometry_msgs/msg/pose.hpp>
 #include <tf2/utils.h>
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/exceptions.h>
+#include <tf2_geometry_msgs/tf2geometry_msgs.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -19,49 +23,70 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <exception>
+#include <optional>
 
 namespace {
 
 using search_core::Waypoint;
 
 /**
- * Compiled-in fallback route, used only when the waypoints parameter is
- * empty. With both empty, the node prints map-based suggestions and does not
- * move the robot.
+ * Compiled-in route, used only when the waypoints parameter is empty, which
+ * warehouse.yaml leaves it. Each entry is {x, y, yaw} in the map frame, yaw in
+ * radians. They are driven in this order, and the robot then returns to
+ * warehouse_initial_pose. If this list is emptied too, the node prints
+ * map-based suggestions instead of moving the robot.
  */
 const std::vector<Waypoint> WAREHOUSE_WAYPOINTS = {
-    // {map_x, map_y, start_yaw_radians},  // Measure in RViz
+    {1.47, -19.47, 1.91},
+    {1.47, -13.95, 1.57},
+    {1.47, -8.43, 1.57},
+    {-4.05, -2.91, 2.36},
+    {-4.05, -11.19, -1.57},
+    {-6.81, -19.47, -1.89},
+    {-6.81, -22.23, -1.89},
+    {-12.33, -22.23, -3.14},
+    {-12.33, -16.71, 1.57},
+    {-12.33, -8.43, 1.57},
+    {-12.33, -0.15, 1.57},
+    {-4.05, 2.61, 0.32},
+    {-4.23, 2.61, 0.00},
+    {1.47, 5.37, 2.36},
+    {-6.81, 10.89, 2.55},
+    {-6.81, 16.41, 2.55},
+    {1.47, 13.65, -0.32},
+    {-12.33, 10.89, -2.94},
+    {-12.33, 19.17, 1.57},
+    {-9.57, 19.17, 1.57},
+    {-4.05, 24.69, 0.00},
+    {1.47, 21.93, -0.46},
+    {9.57, 21.93, 0.00},
+    {9.57, 16.41, -1.57},
+    {9.57, 10.89, -1.57},
+    {12.51, 5.37, -1.11},
+    {12.51, -0.15, -2.03},
+    {9.75, -11.19, -2.03},
+    {9.75, -19.47, -1.57},
+    {9.75, -22.23, -1.57},
+    {1.47, -22.23, 3.14},
 };
 
 /**
- * Turns a waypoint into a Nav2 goal pose. A rotation about z alone is the
- * quaternion (0, 0, sin(yaw/2), cos(yaw/2)), so it is written out directly
- * instead of going through tf2.
+ * Turns a waypoint into a Nav2 goal pose facing the waypoint's yaw. Roll and
+ * pitch are always zero, since the robot drives on a flat floor.
  */
-geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &waypoint) {
-    auto pose = std::make_shared<geometry_msgs::msg::Pose>();
-    pose->position.x = waypoint.map_x;
-    pose->position.y = waypoint.map_y;
-    pose->orientation.z = std::sin(waypoint.start_yaw_radians * 0.5);
-    pose->orientation.w = std::cos(waypoint.start_yaw_radians * 0.5);
+geometry_msgs::msg::Pose::SharedPtr toPose(const Waypoint &waypoint) {
+    geometry_msgs::msg::Pose pose;
+
+    pose.position.x = waypoint.x;
+    pose.position.y = waypoint.y;
+
+    tf2::Quaternion q;
+    q.setRPY(0.0, 0.0, waypoint.yaw);
+    pose.orientation = tf2::toMsg(q);
+
     return pose;
 }
-
-/**
- * Polls the current Nav2 task until it finishes, the timeout passes or ROS
- * shuts down. Only a SUCCEEDED result counts. A timeout ends the wait but
- * does not cancel the task, so the robot may still be moving.
- */
-bool waitForSuccess(Navigator &navigator, double timeout_seconds) {
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::duration<double>(timeout_seconds);
-    while (rclcpp::ok() && !navigator.IsTaskComplete()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return rclcpp::ok() && navigator.GetResult() == rclcpp_action::ResultCode::SUCCEEDED;
-}
-
 }  // namespace
 
 /**
@@ -77,7 +102,7 @@ public:
      * so a broken warehouse.yaml fails at launch rather than halfway through
      * a route.
      */
-    WarehouseSearch() : Node("warehouse_search") {
+    WarehouseSearch() : Node("warehouse_search"), tracker_(*this) {
         const auto map_topic = declare_parameter<std::string>("map_topic", "/map");
         reliable_range_ = declare_parameter<double>("reliable_range_m", 3.0);
         require_map_ = declare_parameter<bool>("require_map", true);
