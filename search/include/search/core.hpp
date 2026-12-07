@@ -16,7 +16,7 @@
  * Grid geometry, depth reading and statistics, coverage planning and person
  * tracking for the warehouse search. Nothing here depends on ROS, so
  * test/test_core.cpp builds against this header alone; the nodes convert ROS
- * messages into these structs
+ * messages into these structs.
  */
 namespace search_core {
 
@@ -25,7 +25,7 @@ constexpr double PI = 3.14159265358979323846;
 /**
  * A goal in the map frame. The yaw only sets the heading on arrival: the
  * search spins a full turn at every waypoint, so it decides where the scan
- * starts, not what it covers
+ * starts, not what it covers.
  */
 struct Waypoint {
     double x = 0.0;
@@ -36,7 +36,7 @@ struct Waypoint {
 /**
  * A ROS-free copy of nav_msgs/OccupancyGrid. cells is row-major, width cells
  * per row, holding occupancy 0-100 or -1 for unknown. The origin is the
- * map-frame pose of the corner of cell (0, 0), not its center
+ * map-frame pose of the corner of cell (0, 0), not its center.
  */
 struct Grid {
     int width = 0;
@@ -53,7 +53,7 @@ struct Grid {
  * mean of every accepted map-frame observation, and m2_x and m2_y are the
  * matching per-axis Welford sums of squared deviations behind
  * positionScatter(). last_stamp is an image stamp in seconds, not wall-clock
- * time, and is -1 until the first hit
+ * time, and is -1 until the first hit.
  */
 struct Person {
     int id = 0;
@@ -68,7 +68,7 @@ struct Person {
 /**
  * Median depth and its median absolute deviation (MAD), both in meters, plus
  * inlier_fraction: the share of samples (0 to 1) that summarizeDepth()
- * counted as near the median
+ * counted as near the median.
  */
 struct DepthConsensus {
     double median_m = 0.0;
@@ -76,6 +76,10 @@ struct DepthConsensus {
     double inlier_fraction = 0.0;
 };
 
+/**
+ * Squared Euclidean distance, for comparing against a squared radius without
+ * taking a square root.
+ */
 inline double distanceSquared(double x1, double y1, double x2, double y2) {
     const double dx = x1 - x2;
     const double dy = y1 - y2;
@@ -99,7 +103,7 @@ inline double wrap(double angle) {
  * Only cells marked exactly 0 count as free. Unknown (-1), any nonzero
  * occupancy, off-grid indices and cells past the end of a short data array
  * are all treated as blocked, so suggestions never land in space the map
- * knows nothing about
+ * knows nothing about.
  */
 inline bool isCellFree(const Grid &grid, int x, int y) {
     if (x < 0 || y < 0 || x >= grid.width || y >= grid.height) return false;
@@ -285,6 +289,10 @@ struct DepthImageView {
     bool big_endian = false;
 };
 
+/**
+ * Detects the host's byte order at run time from the first byte of a known
+ * 16-bit value. C++17 has no std::endian; that arrived in C++20.
+ */
 inline bool hostIsBigEndian() {
     const uint16_t probe = 0x0102;
     uint8_t first = 0;
@@ -661,9 +669,10 @@ struct Plan{
  * reach or see, so it can stay below target_fraction. Every candidate is
  * tested against every sample, so planning time grows with the square of the
  * map area.
- * Invalid dimensions, nonpositive range or sample spacing,
- * an invalid waypoint limit, a start off the map, or nothing
- * to see give an empty plan
+ *
+ * Invalid grid dimensions, a nonpositive range, sample spacing or waypoint
+ * limit, or nothing to see give an empty plan. So does a start off the map,
+ * because then no candidate is reachable.
  */
 inline Plan planViewpoints(const Grid &grid, double start_x, double start_y,const PlannerOptions & opt){
     Plan plan;

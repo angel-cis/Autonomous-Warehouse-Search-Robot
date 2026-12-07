@@ -4,6 +4,11 @@
 #include <cmath>
 #include <vector>
 
+/**
+ * Checks core.hpp with plain assert(), so it needs no test framework and no
+ * ROS. A build that defines NDEBUG (Release, RelWithDebInfo) compiles every
+ * check out, and the test then passes without testing anything.
+ */
 int main() {
     search_core::Grid grid;
     grid.width = 2;

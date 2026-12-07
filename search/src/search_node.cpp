@@ -33,6 +33,11 @@ const std::vector<Waypoint> WAREHOUSE_WAYPOINTS = {
     // {map_x, map_y, start_yaw_radians},  // Measure in RViz
 };
 
+/**
+ * Turns a waypoint into a Nav2 goal pose. A rotation about z alone is the
+ * quaternion (0, 0, sin(yaw/2), cos(yaw/2)), so it is written out directly
+ * instead of going through tf2.
+ */
 geometry_msgs::msg::Pose::SharedPtr poseAt(const Waypoint &waypoint) {
     auto pose = std::make_shared<geometry_msgs::msg::Pose>();
     pose->position.x = waypoint.map_x;
@@ -132,6 +137,11 @@ public:
         RCLCPP_INFO(get_logger(), "Warehouse search node subscribed to %s.", map_topic.c_str());
     }
 
+    /**
+     * The configured warehouse_initial_pose. main() gives it to Nav2 as the
+     * localization estimate and drives back to it at the end, so the robot
+     * must really start there: nothing checks it against TF.
+     */
     geometry_msgs::msg::Pose::SharedPtr defaultInitialPose() const {
         return poseAt(initial_pose_);
     }
@@ -395,6 +405,10 @@ private:
     int suggest_max_ = 24;
     bool require_map_ = true;
     bool suggest_only_ = false;
+    /**
+     * Guards map_. The subscription callback replaces it on the executor
+     * thread while main() reads it from its own thread.
+     */
     mutable std::mutex map_mutex_;
     nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_;
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;

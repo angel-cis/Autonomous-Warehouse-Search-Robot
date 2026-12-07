@@ -22,6 +22,10 @@ using Pose = geometry_msgs::msg::Pose;
 
 
 
+/**
+ * Builds a map-frame goal pose at (x, y) facing yaw. Only z and w of the
+ * quaternion are set, which is a pure rotation about the vertical axis.
+ */
 Pose::SharedPtr makePose(double x, double y, double yaw = 0.0)
 {
     auto pose = std::make_shared<Pose>();
@@ -35,8 +39,10 @@ Pose::SharedPtr makePose(double x, double y, double yaw = 0.0)
 }
 
 /**
- * Has no timeout: if the Nav2 task never completes, this never returns.
- * search_node.cpp has a version that takes one.
+ * Has no timeout: if the Nav2 task never completes, this never returns. It
+ * also polls without sleeping, which keeps a CPU core busy while it waits.
+ * search_node.cpp has a version that takes a timeout and sleeps between
+ * polls.
  */
 bool waitForSuccess(Navigator& navigator)
 {

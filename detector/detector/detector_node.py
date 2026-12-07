@@ -32,6 +32,12 @@ class PersonDetector(Node):
         self.get_logger().info('Person detector started')
 
     def image_callback(self, msg):
+        """
+        Count frames and log one line for every 30.
+
+        This only shows that the camera topic is live. The image itself is
+        not used yet.
+        """
         self.frame_count += 1
 
         if self.frame_count % 30 == 0:
@@ -42,6 +48,12 @@ class PersonDetector(Node):
 
 
 def main(args=None):
+    """
+    Run the detector until Ctrl+C.
+
+    rclpy's signal handler may already have shut the context down by then,
+    and a second shutdown() raises, so it is only called while ROS is up.
+    """
     rclpy.init(args=args)
     node = PersonDetector()
 
