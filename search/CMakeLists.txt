@@ -50,26 +50,8 @@ target_include_directories(person_tracker PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRE
 
 ament_target_dependencies(person_tracker ${perception_deps})
 
-# Standalone navigation smoke test: drives two test waypoints, no perception.
-add_executable(warehouse_navigation
-  src/warehouse_nav.cpp
-)
-
-ament_target_dependencies(warehouse_navigation
-  rclcpp
-  rclcpp_action
-  geometry_msgs
-  navigation
-  tf2
-  tf2_ros
-)
-
-# install(TARGETS warehouse_navigation
-#   search_node
-#   DESTINATION lib/${PROJECT_NAME})
 
 add_executable(person_localizer src/person_localizer.cpp)
-# target_include_directories(person_localizer PRIVATE include) DELETE IF NOT NEEDED
 ament_target_dependencies(person_localizer
   ${perception_deps}
   std_srvs
@@ -80,7 +62,7 @@ target_link_libraries(person_localizer person_tracker)
 #   DESTINATION lib/${PROJECT_NAME})
 
 add_executable(search_node src/search_node.cpp)
-# target_include_directories(search_node PRIVATE include) DELETE IF NOT NEEDED
+
 ament_target_dependencies(search_node
   ${perception_deps}
   rclcpp_action
@@ -97,21 +79,20 @@ if(TARGET navigation::navigator)
 elseif(TARGET navigator)
   target_link_libraries(search_node navigator)
 else()
-  message(FATAL_ERROR "Neither 'navigation::navigator' nor 'navigator' target found. Please ensure the navigation package is built and available.")
+  message(FATAL_ERROR "MRTP navigation package found, but its navigator library target is missing. Build MRTP/src/navigation and source its install/setup.bash first.")
 endif()
 
 # Install
 # install(TARGETS search_node
 #   DESTINATION lib/${PROJECT_NAME})
-install(DIRECTORY include/
-  DESTINATION include)
-install(DIRECTORY launch/
-  DESTINATION share/${PROJECT_NAME}/launch)
 install(TARGETS
-  warehouse_navigation
   person_localizer
   search_node
   DESTINATION lib/${PROJECT_NAME}/
+)
+install(DIRECTORY 
+  launch
+  DESTINATION share/${PROJECT_NAME}
 )
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/config")
@@ -126,8 +107,7 @@ if(BUILD_TESTING)
   # the include path and no ament dependencies.
   add_executable(search_core_test test/test_core.cpp)
   target_include_directories(search_core_test PRIVATE include)
-  add_test(NAME search_core_geometry_and_association COMMAND search_core_test)
+  add_test(NAME search_core_test COMMAND search_core_test)
 endif()
 
-ament_export_include_directories(include)
 ament_package()
