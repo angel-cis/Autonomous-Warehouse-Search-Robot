@@ -5,6 +5,11 @@ from sensor_msgs.msg import Image
 
 from cv_bridge import CvBridge
 from ultralytics import YOLO
+from vision_msgs.msg import (
+    Detection2DArray,
+    Detection2D,
+    ObjectHypothesisWithPose
+)
     
 
 
@@ -24,6 +29,12 @@ class PersonDetector(Node):
             qos_profile_sensor_data
         )
 
+        self.detection_pub = self.create_publisher(
+            Detection2DArray,
+            '/person_detections',
+            10
+        )
+
         self.get_logger().info('Person detector started')
 
     def image_callback(self, msg):
@@ -41,9 +52,36 @@ class PersonDetector(Node):
             verbose=False
         )
 
+        detection_array =Detection2DArray()
+        detection_array.header = msg.header
+
         for box in results[0].boxes:
             confidence = float(box.conf[0])
             x1,y1,x2,y2 = box.xyxy[0].tolist()
+
+            # making ros2 detection
+            detection = Detection2D()
+            detection.header = msg.header
+
+            # convert yolo box to center coords
+            detection.bbox.center.position.x = (x1 + x2) / 2.0
+            detection.bbox.center.position.y = (y1 + y2) / 2.0
+            detection.bbox.center.theta = 0.0
+
+            detection.bbox.size_x = x2 - x1
+            detection.bbox.size_y = y2 - y1
+
+            
+            hypothesis = ObjectHypothesisWithPose()
+            hypothesis.hypothesis.class_id = 'person'
+            hypothesis.hypothesis.score = confidence
+
+            detection.results.append(hypothesis)
+
+            # add peerson to detection array
+            detection_array.detections.append(detection)
+
+
 
             self.get_logger().info(
                 f'Person detected! '
@@ -57,6 +95,7 @@ class PersonDetector(Node):
                 f'Processed {self.frame_count} frames'
             )
 
+        self.detection_pub.publish(detection_array)
 
 
 def main(args=None):
