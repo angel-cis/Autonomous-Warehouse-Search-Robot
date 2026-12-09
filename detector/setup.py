@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'detector_node = detector.detector_node:main',
+            'depth_localizer = detector.depth_localizer:main'
         ],
     },
 )
