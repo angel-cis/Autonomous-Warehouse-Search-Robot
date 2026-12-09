@@ -42,7 +42,7 @@ class PersonDetector(Node):
 
         self.detection_pub = self.create_publisher(
             Detection2DArray,
-            '/person_detections',
+            '/people/detections',
             10
         )
 
