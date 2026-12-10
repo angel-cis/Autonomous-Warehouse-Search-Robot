@@ -25,6 +25,7 @@
 #include <vector>
 #include <exception>
 #include <optional>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 using namespace std::chrono_literals;
 
@@ -56,22 +57,29 @@ const std::vector<Waypoint> WAREHOUSE_WAYPOINTS = {
     {-4.05, 2.61, 0.32},
     {4.23, 2.61, 0.00},
     {1.47, 5.37, 2.36},
-    {-6.81, 10.89, 2.55},
-    {-6.81, 16.41, 1.57},
-    {1.47, 13.65, -0.32},
-    {-12.33, 10.89, -2.94},
-    {-12.33, 19.17, 1.57},
-    {-9.57, 24.69, 1.11},
-    {-4.05, 24.69, 0.00},
-    {1.47, 21.93, -0.46},
-    {9.75, 21.93, 0.00},
-    {9.75, 16.41, -1.57},
-    {9.75, 10.89, -1.57},
-    {12.51, 5.37, -1.11},
-    {9.75, -0.15, -2.03},
-    {12.51, -5.67, -1.11},
-    {9.75, -11.19, -2.03},
-    {9.75, -19.47, -1.57},
+    {-6.81, 10.89, 2.55},//15
+    {-6.81, 16.41, 1.57},//16
+    {1.47, 13.65, -0.32},//17
+    {9.75, 10.89, -1.57},//25
+    {9.75, 16.41, -1.57},//24
+    {9.75, 21.93, 0.00},//23
+    {1.47, 21.93, -0.46},//22
+    {-4.05, 24.69, 0.00},//21
+    {-9.57, 24.69, 1.11},//20
+    {-12.33, 19.17, 1.57},//19
+    {-12.33, 10.89, -2.94},//18
+    
+    // {-9.57, 24.69, 1.11}//20
+    // {-4.05, 24.69, 0.00},//21
+    // {1.47, 21.93, -0.46},//22
+    // {9.75, 21.93, 0.00},//23
+    // {9.75, 16.41, -1.57},//24
+    //{9.75, 10.89, -1.57},//25
+    {12.51, 5.37, -1.11},//26
+    {9.75, -0.15, -2.03},//27
+    {12.51, -5.67, -1.11},//28
+    {9.75, -11.19, -2.03},//29
+    {9.75, -19.47, -1.57},//30
     {9.75, -22.23, -1.57},
     {1.47, -22.23, 3.14},
 };
@@ -186,6 +194,16 @@ public:
         RCLCPP_INFO(get_logger(), "Route: %zu waypoints (%s)",
             waypoints_.size(),
             flat_waypoints.empty() ? "hardcoded" : "from the waypoints parameter");
+
+        waypoints_pub_ =
+        
+        
+        create_publisher<visualization_msgs::msg::MarkerArray>(
+            "/search/waypoints",
+            rclcpp::QoS(1).reliable().transient_local()
+        );
+
+    publishWaypoints();
     }
 
     /**
@@ -397,6 +415,103 @@ public:
             RCLCPP_INFO(get_logger(), " {%.2f, %.2f, %.2f},", waypoint.x, waypoint.y, waypoint.yaw);
         }
     }
+
+    void publishWaypoints() {
+    using visualization_msgs::msg::Marker;
+    using visualization_msgs::msg::MarkerArray;
+
+    MarkerArray markers;
+
+    // Draw the route connecting all waypoints.
+    Marker route;
+    route.header.frame_id = "map";
+    route.header.stamp = now();
+    route.ns = "warehouse_route";
+    route.id = 0;
+    route.type = Marker::LINE_STRIP;
+    route.action = Marker::ADD;
+    route.pose.orientation.w = 1.0;
+
+    route.scale.x = 0.08;
+
+    route.color.r = 0.1f;
+    route.color.g = 0.5f;
+    route.color.b = 1.0f;
+    route.color.a = 1.0f;
+
+    for (const auto &wp : waypoints_) {
+        geometry_msgs::msg::Point p;
+        p.x = wp.x;
+        p.y = wp.y;
+        p.z = 0.08;
+        route.points.push_back(p);
+    }
+
+    markers.markers.push_back(route);
+
+    // Draw a numbered marker for every waypoint.
+    for (std::size_t i = 0; i < waypoints_.size(); ++i) {
+        const auto &wp = waypoints_[i];
+
+        Marker point;
+        point.header.frame_id = "map";
+        point.header.stamp = now();
+        point.ns = "waypoint_points";
+        point.id = static_cast<int>(i);
+        point.type = Marker::SPHERE;
+        point.action = Marker::ADD;
+
+        point.pose.position.x = wp.x;
+        point.pose.position.y = wp.y;
+        point.pose.position.z = 0.15;
+        point.pose.orientation.w = 1.0;
+
+        point.scale.x = 0.4;
+        point.scale.y = 0.4;
+        point.scale.z = 0.4;
+
+        point.color.r = 1.0f;
+        point.color.g = 0.7f;
+        point.color.b = 0.0f;
+        point.color.a = 1.0f;
+
+        markers.markers.push_back(point);
+
+        // Add the waypoint number above the marker.
+        Marker label;
+        label.header.frame_id = "map";
+        label.header.stamp = now();
+        label.ns = "waypoint_labels";
+        label.id = static_cast<int>(i);
+        label.type = Marker::TEXT_VIEW_FACING;
+        label.action = Marker::ADD;
+
+        label.pose.position.x = wp.x;
+        label.pose.position.y = wp.y;
+        label.pose.position.z = 0.65;
+        label.pose.orientation.w = 1.0;
+
+        label.scale.z = 0.55;
+        label.color.r = 1.0f;
+        label.color.g = 1.0f;
+        label.color.b = 1.0f;
+        label.color.a = 1.0f;
+
+        label.text =
+        std::to_string(i + 1) +
+        " (" +
+        std::to_string(wp.x).substr(0, 5) +
+        ", " +
+        std::to_string(wp.y).substr(0, 6) +
+        ")";
+
+        markers.markers.push_back(label);
+    }
+
+    waypoints_pub_->publish(markers);
+}
+
+
 private:
     std::shared_ptr<const search_core::Grid> grid() const {
         std::lock_guard<std::mutex> lock(map_mutex_);
@@ -472,6 +587,7 @@ private:
     // ROS subscriptions and publishers.
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
     rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coverage_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr waypoints_pub_;
 };
 
 namespace {
