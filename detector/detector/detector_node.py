@@ -100,17 +100,17 @@ class PersonDetector(Node):
 
 
 
-            self.get_logger().info(
-                f'Person detected! '
-                f'Confidence: {confidence:.2f}, '
-                f'Box: ({x1:.0f}, {y1:.0f}) '
-                f'to ({x2:.0f}, {y2:.0f})'
-            )
+            # self.get_logger().info(
+            #     f'Person detected! '
+            #     f'Confidence: {confidence:.2f}, '
+            #     f'Box: ({x1:.0f}, {y1:.0f}) '
+            #     f'to ({x2:.0f}, {y2:.0f})'
+            # )
 
-        if self.frame_count % 30 == 0:
-            self.get_logger().info(
-                f'Processed {self.frame_count} frames'
-            )
+        # if self.frame_count % 30 == 0:
+        #     self.get_logger().info(
+        #         f'Processed {self.frame_count} frames'
+        #     )
 
         self.detection_pub.publish(detection_array)
 
