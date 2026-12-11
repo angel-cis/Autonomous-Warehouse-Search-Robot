@@ -34,7 +34,7 @@ person_localizer:
     min_depth_m: 0.35
     max_depth_m: 8.0
     merge_radius_m: 0.6
-    confirmation_hits: 2
+    confirmation_hits: 5
     min_frame_separation_seconds: 0.2
     min_torso_valid_fraction: 0.25
     min_torso_depth_consensus: 0.6
